@@ -1,0 +1,14 @@
+# Local PostgreSQL for development and tests:   docker compose up -d
+# DATABASE_URL=postgres://postgres:postgres@localhost:5432/studio_crm
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: studio_crm
+    ports: ["5432:5432"]
+    volumes: ["studio_crm_pg:/var/lib/postgresql/data"]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U postgres"], interval: 5s, retries: 10 }
+volumes:
+  studio_crm_pg:

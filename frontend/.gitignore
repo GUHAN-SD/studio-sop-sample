@@ -1,0 +1,22 @@
+# dependencies / build output
+node_modules/
+.next/
+.pnpm-store/
+*.tsbuildinfo
+# secrets: never commit real env files (only *.example)
+.env
+.env.*
+!.env.example
+!.env.production.example
+# local data & test files
+data/
+backend/data/
+test-media/
+Album Templates/
+*.tgz
+_backup*
+# editor / OS
+.DS_Store
+.vscode/
+.impeccable/
+.claude_write_test

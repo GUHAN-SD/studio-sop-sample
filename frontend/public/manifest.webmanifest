@@ -1,0 +1,9 @@
+{
+  "name": "Studio CRM Crew",
+  "short_name": "Crew",
+  "start_url": "/crew",
+  "display": "standalone",
+  "background_color": "#F3F1EC",
+  "theme_color": "#2563C9",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}
