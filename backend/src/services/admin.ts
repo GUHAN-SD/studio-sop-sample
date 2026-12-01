@@ -1,3 +1,4 @@
+// Platform admin (the SaaS owner): separate login with 2-step code, sees every studio, purchases and plans — never passwords.
 import { z } from "zod";
 import type { Lead, Member, Plan, PlanPurchase, Project } from "../domain/types.js";
 import { Docs } from "../db/docs.js";
@@ -19,6 +20,7 @@ export interface AdminUser { id: string; email: string }
 interface AdminRow { id: string; email: string; password_hash: string; totp_secret: string; active: number; failed: number; locked_until: string | null }
 const DUMMY = hashPassword("dummy-admin-password-1");
 
+// ---------- accounts ----------
 export async function createAdmin(email: string, password: string) {
   const e = email.trim().toLowerCase();
   if (!/^\S+@\S+\.\S+$/.test(e)) throw badRequest("Enter a valid email");
@@ -29,6 +31,7 @@ export async function createAdmin(email: string, password: string) {
   return { email: e, totpSecret: secret, otpauth: `otpauth://totp/Studio%20CRM%20Admin:${encodeURIComponent(e)}?secret=${secret}&issuer=Studio%20CRM%20Admin` };
 }
 
+// ---------- login: password, then a 6-digit code ----------
 const challenges = new Map<string, { adminId: string; exp: number }>();
 const LOCK_AFTER = 5, LOCK_MIN = 15;
 
@@ -72,6 +75,7 @@ export async function adminFromToken(token: string): Promise<AdminUser | undefin
 }
 export const adminLogout = (token: string) => run("UPDATE admin_sessions SET revoked = 1 WHERE token_hash = ?", sha256(token));
 
+// ---------- audit ----------
 export async function audit(admin: string, action: string, studio?: { id: string; name: string }, reason?: string) {
   await run("INSERT INTO admin_log (id, at, admin, action, studio_id, studio, reason) VALUES (?,?,?,?,?,?,?)", uid("al"), nowIso(), admin, action, studio?.id ?? null, studio?.name ?? null, reason ?? null);
 }
@@ -80,6 +84,8 @@ export const auditLog = async (f: { studioId?: string; limit?: number } = {}) =>
     `SELECT * FROM admin_log ${f.studioId ? "WHERE studio_id = ?" : ""} ORDER BY at DESC LIMIT ${Math.min(f.limit ?? 200, 1000)}`, ...(f.studioId ? [f.studioId] : [])))
     .map((r) => ({ id: r.id, at: r.at, admin: r.admin, action: r.action, studioId: r.studio_id ?? undefined, studio: r.studio ?? undefined, reason: r.reason ?? undefined }));
 
+// ---------- studios ----------
+/** 123456789012 → ••••••••9012 */
 export const maskAcct = (s: string) => s.replace(/\d{6,}/g, (m) => "•".repeat(m.length - 4) + m.slice(-4));
 const REASON = "Write a reason (at least 3 letters)";
 const reason = (r: unknown) => parse(z.string({ required_error: REASON, invalid_type_error: REASON }).trim().min(3, REASON).max(300), r);
@@ -113,7 +119,7 @@ export async function studioDetail(id: string) {
   const docs = new Docs(id);
   const plans = await listPlans();
   return {
-    id: s.id, slug: s.slug, brand: s.brand, business: { ...s.business, bank: maskAcct(s.business.bank) },
+    id: s.id, slug: s.slug, brand: s.brand, business: { ...s.business, bank: maskAcct(s.business.bank) }, // bank details stay masked until revealed (and logged)
     plan: { id: s.planId, name: plans.find((p) => p.id === s.planId)?.name ?? s.planId, status: s.suspended ? "suspended" : planStatus(s), started: s.started, ends: s.ends },
     storage: { usedMb: s.storageUsedMb, limitMb: s.storageLimitMb }, createdAt: s.createdAt, lastLogin: s.lastLogin, owner: await ownerOf(id),
     counts: { members: await docs.count("members"), leads: (await docs.list<Lead>("leads")).length, projects: (await docs.list<Project>("projects")).length },
@@ -147,6 +153,7 @@ export async function suspendStudio(admin: AdminUser, id: string, suspended: boo
   await saveStudio({ ...s, suspended });
   return { ok: true };
 }
+/** Owner forgot the password: the admin gets a one-time reset link to pass on. Passwords are never visible. */
 export async function ownerResetLink(admin: AdminUser, id: string, rawReason: unknown) {
   const s = await act(admin, id, "Created password reset link", reason(rawReason));
   const o = await ownerOf(id);
@@ -172,6 +179,7 @@ export async function deleteStudio(admin: AdminUser, id: string, raw: unknown) {
   return { ok: true };
 }
 
+// ---------- money + plans ----------
 export async function allPurchases(f: { from?: string; to?: string; studioId?: string } = {}) {
   const w: string[] = []; const a: string[] = [];
   if (f.from) { w.push("substr(paid_at,1,10) >= ?"); a.push(f.from); }
@@ -179,7 +187,7 @@ export async function allPurchases(f: { from?: string; to?: string; studioId?: s
   if (f.studioId) { w.push("studio_id = ?"); a.push(f.studioId); }
   return (await rows<Parameters<typeof toPurchase>[0]>(`SELECT * FROM plan_purchases ${w.length ? "WHERE " + w.join(" AND ") : ""} ORDER BY paid_at DESC`, ...a)).map(toPurchase);
 }
-const csvCell = (v: string | number) => { const s = String(v); const safe = /^[=+\-@]/.test(s) ? `'${s}` : s; return /[",\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe; };
+const csvCell = (v: string | number) => { const s = String(v); const safe = /^[=+\-@]/.test(s) ? `'${s}` : s; return /[",\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe; }; // also blocks spreadsheet formula injection
 export function purchasesCsv(list: PlanPurchase[]) {
   const head = ["Invoice", "Date", "Studio", "Plan", "Months", "Amount", "GST", "Total", "Payment id", "Valid from", "Valid to"];
   return [head, ...list.map((p) => [p.invoiceNo, p.paidAt.slice(0, 10), p.studioName, p.planId, p.months, p.amount, p.gst, p.total, p.paymentId, p.starts, p.ends])].map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n";

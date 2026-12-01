@@ -45,6 +45,7 @@ import { HorizontalStageStepper } from "@/components/handover/stage-stepper";
 import { SculptedStudioFolder } from "@/components/handover/sculpted-media-folder";
 import { CloudboardProductionHeader } from "@/components/layout/production-nav";
 
+/** The 7 Studio SOP Tools Stages in plain, simple words */
 const SOP_STAGES = [
   {
     key: "allocated",
@@ -157,6 +158,7 @@ export default function ProjectHandoverDedicatedPage() {
   const [activeSection, setActiveSection] = React.useState<"files" | "lowres" | "report" | "guide" | "audit">("files");
   const [requestedMediaTab, setRequestedMediaTab] = React.useState<"all" | "photo" | "video">("all");
 
+  // Low-Res Gallery & Function-wise Conversion / Report state
   const [gallery, setGallery] = React.useState<LowResGalleryDto | null>(null);
   const [lowResFiles, setLowResFiles] = React.useState<LowResFileDto[]>([]);
   const [convertingPhotosFn, setConvertingPhotosFn] = React.useState<string | null>(null);
@@ -166,12 +168,14 @@ export default function ProjectHandoverDedicatedPage() {
   const [reportFilter, setReportFilter] = React.useState<"selected" | "important" | "unselected" | "videos">("selected");
   const [csvData, setCsvData] = React.useState<string>("");
 
+  // Quick Function Download Confirmation Modal state (Spec Section 7)
   const [quickDownloadModal, setQuickDownloadModal] = React.useState<{
     functionItem: FunctionItem;
     mediaType: "photo" | "video";
     version: "original" | "lowres";
   } | null>(null);
 
+  // Reject Modal state
   const [rejectModal, setRejectModal] = React.useState<{
     handover: Handover;
     category: "photo" | "video" | "screenshot" | "all";
@@ -179,6 +183,7 @@ export default function ProjectHandoverDedicatedPage() {
   const [rejectReason, setRejectReason] = React.useState("");
   const [submittingReview, setSubmittingReview] = React.useState(false);
 
+  // Sync with backend on mount (ensuring Studio Admin session even if a Crew quick-login was active earlier)
   React.useEffect(() => {
     let cancelled = false;
     async function sync() {
@@ -193,6 +198,7 @@ export default function ProjectHandoverDedicatedPage() {
     };
   }, []);
 
+  // Resolve project whether rawParamId is a projectId (p_bkg1) or a handoverId (ho_...)
   const project = React.useMemo(() => {
     const byProject = s.projects.find((p) => p.id === rawParamId);
     if (byProject) return byProject;
@@ -214,6 +220,7 @@ export default function ProjectHandoverDedicatedPage() {
       const rep = await getClientSelectionReportApi(targetId).catch(() => null);
       if (rep?.csv) setCsvData(rep.csv);
     } catch {
+      // Gallery may not be initialized yet
     }
   }, [project?.id]);
 
@@ -223,6 +230,7 @@ export default function ProjectHandoverDedicatedPage() {
     }
   }, [project?.id, loadLowResState]);
 
+  // Poll while photo or video conversion is running
   React.useEffect(() => {
     if (
       !gallery ||
@@ -263,6 +271,7 @@ export default function ProjectHandoverDedicatedPage() {
     ];
   }, [s.handovers, project]);
 
+  // Build Function-by-Function list (Function 01: Reception, Function 02: Muhurtham)
   const functionsList = React.useMemo<FunctionItem[]>(() => {
     if (!project) return [];
     const items: FunctionItem[] = [];
@@ -411,6 +420,7 @@ export default function ProjectHandoverDedicatedPage() {
     return projectHandovers[0] ?? null;
   }, [selectedHandoverId, rawParamId, activeFunction, projectHandovers]);
 
+  // Function-scoped Low-Res Photos & Videos
   const activeFnName = activeFunction?.name || "Reception";
   const fnPhotoLowRes = React.useMemo(
     () =>
@@ -452,6 +462,7 @@ export default function ProjectHandoverDedicatedPage() {
   const fnLowResVideoApproved = fnLowResVideoDone.filter((f) => f.videoReviewStatus === "approved").length;
   const fnLowResVideoCorrection = fnLowResVideoDone.filter((f) => f.videoReviewStatus === "correction_requested").length;
 
+  // Low-Res progress per media type: busy while any file is still pending / processing; "done" once everything finished.
   const lrBusy = (list: { status: string }[]) => list.some((f) => f.status === "pending" || f.status === "processing");
   const photoLrBusy = !!convertingPhotosFn || lrBusy(fnPhotoLowRes);
   const videoLrBusy = !!convertingVideosFn || lrBusy(fnVideoLowRes);
@@ -466,6 +477,7 @@ export default function ProjectHandoverDedicatedPage() {
     prevLrBusy.current = { photo: photoLrBusy, video: videoLrBusy };
   }, [photoLrBusy, videoLrBusy, fnLowResPhotoDone.length, fnLowResVideoDone.length]);
 
+  // Aggregate project stats
   const totalProjectPhotos = projectHandovers.reduce((sum, h) => sum + (h.photos ?? 0), 0);
   const totalProjectVideos = projectHandovers.reduce((sum, h) => sum + (h.videos ?? 0), 0);
   const totalProjectSessions = Math.max(
@@ -551,6 +563,7 @@ export default function ProjectHandoverDedicatedPage() {
     }
   };
 
+  // Function-wise Action 3: Convert Photos to Low Resolution (into sibling Photos/Low-Resolution in Google Drive)
   const handleConvertFunctionPhotos = async (fn: FunctionItem) => {
     if (!project) return;
     setConvertingPhotosFn(fn.id);
@@ -591,6 +604,7 @@ export default function ProjectHandoverDedicatedPage() {
     }
   };
 
+  // Function-wise Action 4: Convert Videos to Low Resolution (into sibling Videos/Low-Resolution in Google Drive)
   const handleConvertFunctionVideos = async (fn: FunctionItem) => {
     if (!project) return;
     setConvertingVideosFn(fn.id);
@@ -631,6 +645,7 @@ export default function ProjectHandoverDedicatedPage() {
     }
   };
 
+  // Function-wise Action 7 & 8: Open Photos or Videos in Google Drive (Sibling Folders)
   const handleOpenFunctionDrive = async (
     fn: FunctionItem,
     branch: "photos_original" | "photos_lowres" | "videos_original" | "videos_lowres"
@@ -666,6 +681,7 @@ export default function ProjectHandoverDedicatedPage() {
     }
   };
 
+  // Admin Grant +1 Attempt & Unlock for Photo / Video / Session
   const handleQuickGrantOrUnlock = async (h: Handover, category: "photo" | "video" | "unlock", count = 1) => {
     setGrantingPerm(true);
     try {
@@ -712,6 +728,7 @@ export default function ProjectHandoverDedicatedPage() {
     }
   };
 
+  // Share / Unshare all converted files for current function & mediaType
   const handleShareFunctionMedia = async (mediaType: "photo" | "video", approved: boolean) => {
     if (!gallery) {
       toast("Convert files to Low-Resolution first before sharing with the client.", "info");
@@ -792,6 +809,7 @@ export default function ProjectHandoverDedicatedPage() {
   );
   const latestUpload = uploadSessions.length ? uploadSessions[uploadSessions.length - 1].n : 0;
   const [uploadChoice, setUploadChoice] = React.useState<"all" | number>("all");
+  // Default to "all" so Photos & Videos across every upload session are immediately visible
   React.useEffect(() => { setUploadChoice("all"); }, [activeHandover?.id]);
   const selSession = typeof uploadChoice === "number" ? uploadSessions.find((u) => u.n === uploadChoice) : undefined;
   const pendingReqCount = (activeHandover?.permissionRequests ?? []).filter((r) => r.status === "pending").length;
@@ -836,7 +854,7 @@ export default function ProjectHandoverDedicatedPage() {
           videos: lrV.length,
           bytes: linkSource === "lowres" ? [...lrP, ...lrV].reduce((n, f) => n + (f.convertedSizeBytes || 0), 0) : [...lrP, ...lrV].reduce((n, f) => n + (f.originalSizeBytes || 0), 0),
         });
-        try { await navigator.clipboard.writeText(link); toast("Client link copy aagiduchu ✓", "ok"); } catch { }
+        try { await navigator.clipboard.writeText(link); toast("Client link copy aagiduchu ✓", "ok"); } catch { /* user can copy below */ }
       }
     } catch (e) {
       toast(e instanceof Error ? e.message : "Client link create aagala", "bad");
@@ -937,6 +955,7 @@ export default function ProjectHandoverDedicatedPage() {
 
       <div className="px-5 pt-5 pb-12 sm:px-8">
         <div className="mx-auto max-w-[1380px] space-y-5 rounded-[30px] border border-[#E7D6C1] bg-white p-4 pb-10 text-[#1C0D06] shadow-[0_18px_48px_-18px_rgba(28,13,6,0.08)] sm:p-7">
+          {/* ================= CLIENT BAND ================= */}
           <div className="grid grid-cols-1 gap-6 rounded-[26px] border border-[#E7D6C1] bg-[#FAF6F0] p-5 sm:p-6 lg:grid-cols-12 lg:items-center">
             <div className="lg:col-span-4">
               <div className="flex items-center gap-4">
@@ -1170,6 +1189,7 @@ export default function ProjectHandoverDedicatedPage() {
             </div>
           </div>
 
+          {/* ================= EVENTS + TEAM + UPLOADS + CREW REQUESTS — ONE SECTION ================= */}
           <div className="rounded-[26px] border border-[#E7D6C1] bg-[#FAF6F0] p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <span className="inline-flex h-10 items-center gap-2 rounded-full bg-gradient-to-r from-[#1C0D06] to-[#1C0D06] px-5 text-sm font-bold text-white">
@@ -1342,7 +1362,9 @@ export default function ProjectHandoverDedicatedPage() {
 
           {activeHandover && (
             <>
+              {/* ================= ROW C: PHOTOS · VIDEOS · CLIENT GALLERY (LIGHT CLOUDBOARD CONTAINER + SCULPTED FOLDERS) ================= */}
               <div className="relative overflow-hidden rounded-[28px] border border-[#E7D6C1] bg-[#FAF6F0] px-5 pb-6 pt-5 text-[#1C0D06] shadow-[0_16px_40px_-18px_rgba(28,13,6,0.08)] sm:px-6">
+                {/* Header + Cloudboard Soft Pill Tray for Gallery Switcher */}
                 <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
                   <span className="inline-flex h-9 items-center gap-2 rounded-full border border-[#E7D6C1] bg-white px-4 text-sm font-bold text-[#1C0D06] shadow-2xs">
                     {activeFnName} Workspace
@@ -1431,6 +1453,7 @@ export default function ProjectHandoverDedicatedPage() {
                 </div>
 
                 <div className="grid auto-rows-fr grid-cols-1 items-stretch gap-6 lg:grid-cols-3">
+                  {/* ---------- Photos (Sculpted Dark Studio Folder) ---------- */}
                   <SculptedStudioFolder
                     variant="dark"
                     title={`Photos (${(activeFunction?.totalPhotos ?? activeHandover.photos ?? 0).toLocaleString("en-IN")})`}
@@ -1566,6 +1589,7 @@ export default function ProjectHandoverDedicatedPage() {
                     </div>
                   </SculptedStudioFolder>
 
+                  {/* ---------- Videos (Sculpted Crisp White Studio Folder) ---------- */}
                   <SculptedStudioFolder
                     variant="light"
                     title={`Videos (${(activeFunction?.totalVideos ?? activeHandover.videos ?? 0).toLocaleString("en-IN")})`}
@@ -1689,6 +1713,7 @@ export default function ProjectHandoverDedicatedPage() {
                     </div>
                   </SculptedStudioFolder>
 
+                  {/* ---------- Client Gallery (Sculpted Dark Studio Folder) ---------- */}
                   <SculptedStudioFolder
                     variant="dark"
                     title={`Client Gallery (${fnLowResPhotoShared})`}
@@ -1884,6 +1909,7 @@ export default function ProjectHandoverDedicatedPage() {
                 className="w-full max-w-lg overflow-hidden rounded-[28px] border border-white/60 bg-white text-[#111318] shadow-[0_32px_80px_-20px_rgba(17,19,24,0.45)] dark:border-white/10 dark:bg-[#151925] dark:text-white"
                 onClick={(e) => e.stopPropagation()}
               >
+                {/* Omni Obsidian Modal Header */}
                 <div className="flex items-center justify-between gap-3 border-b border-white/10 bg-[#111318] px-6 py-4 text-white">
                   <div className="flex items-center gap-3">
                     <span className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl border border-violet-400/30 bg-violet-500/20 text-violet-200">
@@ -2153,6 +2179,7 @@ export default function ProjectHandoverDedicatedPage() {
             onOpenDrive={activeFunction ? () => void handleOpenFunctionDrive(activeFunction, showLowRes.photo ? "photos_lowres" : showLowRes.video ? "videos_lowres" : showGallery.video ? "videos_original" : "photos_original") : undefined}
           />
 
+          {/* ==================== FUNCTION DOWNLOAD CONFIRMATION MODAL (CENTERED 480PX) ==================== */}
           <Modal
             open={!!quickDownloadModal}
             onClose={() => setQuickDownloadModal(null)}
@@ -2310,6 +2337,7 @@ export default function ProjectHandoverDedicatedPage() {
               })()}
           </Modal>
 
+          {/* ==================== REJECT CATEGORY MODAL (CENTERED 480PX) ==================== */}
           <Modal
             open={!!rejectModal}
             onClose={() => setRejectModal(null)}

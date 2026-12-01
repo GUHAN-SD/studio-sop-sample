@@ -1,3 +1,4 @@
+// Daily / periodic jobs. All idempotent, so they can run every few minutes from the built-in scheduler or from an external cron.
 import type { Project, Proposal, SheetSource } from "../domain/types.js";
 import { completionBlockers } from "../domain/rules.js";
 import { isUsable, hasFeature } from "../domain/plans.js";
@@ -11,6 +12,12 @@ import { runChapterJobs, type ChapterJobResult } from "./dailyjobs.js";
 
 export interface DailyResult { expired: number; handedOff: number; alerts: number; completed: number; sheetsSynced: number; chapter?: ChapterJobResult }
 
+/**
+ *  1. proposals whose validity passed → Expired
+ *  2. footage of yesterday's shoots → editors (at the studio's hand-off time) / alert when nobody uploaded
+ *  3. finished projects → Completed (when the studio switched auto-complete on)
+ *  4. Google Sheets → leads (about hourly, only on plans with sheet sync)
+ */
 export async function runForStudio(studioId: string, day = istToday()): Promise<DailyResult> {
   const c: Ctx = await systemCtx(studioId, "System");
   const out: DailyResult = { expired: 0, handedOff: 0, alerts: 0, completed: 0, sheetsSynced: 0 };
@@ -24,20 +31,21 @@ export async function runForStudio(studioId: string, day = istToday()): Promise<
   if (c.studio.business.autoComplete) {
     for (const p of await c.docs.list<Project>("projects")) {
       if (p.state !== "active" || p.stage === "cancelled") continue;
-      if (!completionBlockers(await snapshot(c), p).length) { try { await moveToCompleted(c, p.id); out.completed++; } catch { } }
+      if (!completionBlockers(await snapshot(c), p).length) { try { await moveToCompleted(c, p.id); out.completed++; } catch { /* a blocker appeared meanwhile */ } }
     }
   }
   if (hasFeature(c.studio, c.plans, "sheet_sync")) {
     for (const s of await c.docs.list<SheetSource>("sheetSources")) {
       if (s.lastSync && now().getTime() - Date.parse(s.lastSync) < 3600_000) continue;
-      try { await syncSheet(c, s.id); out.sheetsSynced++; } catch { }
+      try { await syncSheet(c, s.id); out.sheetsSynced++; } catch { /* error is stored on the sheet */ }
     }
   }
-  out.chapter = await runChapterJobs(c, day, c.studio.lastDailyRun !== day);
+  out.chapter = await runChapterJobs(c, day, c.studio.lastDailyRun !== day); // Ch 14.2 / 15
   await saveStudio({ ...c.studio, lastDailyRun: day });
   return out;
 }
 
+/** Every studio that can use the app (expired or suspended ones are skipped). */
 export async function runAll(day = istToday()) {
   const results: Record<string, DailyResult> = {};
   for (const s of await listStudios()) {

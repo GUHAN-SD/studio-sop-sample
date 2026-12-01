@@ -1,3 +1,4 @@
+// Footage hand-over and editing: shoot → footage link → editor (next day) → ready → client review (approve / changes loop) → done.
 import { z } from "zod";
 import type {
   CategoryReviewStatus, DeliverableKind, Handover, HandoverAuditEntry, HandoverFileItem,
@@ -66,6 +67,7 @@ const HandoverScreenshotSchema = z.object({
   rejectedReason: z.string().optional(),
 });
 
+// =============== HANDOVER ===============
 export const HandoverInput = z.object({
   projectId: zId, eventId: zId, memberId: zId.optional(),
   mode: z.enum(["drive", "hard_disk", "pen_drive", "card", "direct"]),
@@ -75,12 +77,15 @@ export const HandoverInput = z.object({
   photos: z.number().int().min(0).max(1_000_000).optional(),
   videos: z.number().int().min(0).max(100_000).optional(),
   sizeGb: z.number().min(0).max(100_000).optional(),
+  // Ch 9.2 / 9.3: crew-entered proof, screenshot of the folder properties, folder tag (decides which task the files feed)
   tag: z.enum(["candid_photo", "trad_photo", "candid_video", "trad_video", "drone", "other"]).optional(),
   declaredFiles: z.number().int().min(0).max(1_000_000).optional(), declaredGb: z.number().min(0).max(100_000).optional(),
   screenshot: z.string().max(1_500_000).optional(), screenshotName: z.string().trim().max(200).optional(), folderPath: z.string().trim().max(400).optional(),
+  // direct uploads: the properties-screenshot lives in the member's Drive folder; the numbers are what the crew read off it
   proofKey: z.string().min(1).optional(), proofName: z.string().trim().max(200).optional(),
   proofFiles: z.number().int().min(0).max(1_000_000).optional(), proofGb: z.number().min(0).max(100_000).optional(),
   uploadComplete: z.boolean().optional(),
+  // SOP extensions
   batchCategory: z.enum(["photo", "video", "screenshot"]).optional(),
   incrementAttempt: z.boolean().optional(),
   uploadReason: z.string().trim().max(500).optional(),
@@ -98,6 +103,7 @@ export const HandoverInput = z.object({
   deadline: z.string().optional(),
 });
 
+/** Ch 9.2: for Drive uploads the counted files / size must match what the crew declared (2 % or 0.5 GB tolerance). */
 export const handoverMismatch = (h: { mode: string; declaredFiles?: number; declaredGb?: number; photos?: number; videos?: number; sizeGb?: number }) => {
   const counted = (h.photos ?? 0) + (h.videos ?? 0), gb = h.sizeGb ?? 0;
   return h.mode === "drive" && (h.declaredFiles ?? 0) > 0 && counted > 0 && (h.declaredFiles !== counted || Math.abs((h.declaredGb ?? 0) - gb) > Math.max(0.5, gb * 0.02));
@@ -115,11 +121,14 @@ function appendAudit(list: HandoverAuditEntry[] | undefined, entry: Omit<Handove
   return [next, ...(list ?? [])].slice(0, 250);
 }
 
+/** Crew folder layout in the studio's Google Drive (the crew never sees Drive):
+ *  All Projects / <crew member> / <date · client · event> / [Upload 01 – First Upload] / Photos / Original | Videos / Original | Verification
+ *  Only a crew member who is allocated to that shoot can upload to it — checked here, not just in the screen. */
 async function crewTarget(c: Ctx, projectId: string, eventId: string, sub: "Photos" | "Videos" | "Verification" | null, actAs?: string, sessionNumber?: number): Promise<{ target: DriveTarget; memberId?: string }> {
-  const p = await getProject(c, projectId);
+  const p = await getProject(c, projectId); // 404s if not this studio's project
   const ev = p.events.find((e) => e.id === eventId);
   if (!ev || ev.cancelled) throw notFound("Shoot not found");
-  const memberId = c.user.role === "crew" ? c.user.memberId : actAs;
+  const memberId = c.user.role === "crew" ? c.user.memberId : actAs; // a crew member can only ever upload as themselves
   const member = memberId ? (await getMember(c, memberId))?.name : undefined;
   const sessionSeg = sessionNumber && sessionNumber >= 1 && (sub === "Photos" || sub === "Videos") ? [sessionFolderLabel(sessionNumber)] : [];
   const subSeg = sub === "Photos" || sub === "Videos" ? [sub, "Original"] : sub ? [sub] : [];
@@ -133,6 +142,7 @@ export async function presignFootagePhoto(c: Ctx, projectId: string, eventId: st
   const video = /^video\//.test(contentType) || /\.(mp4|mov|mxf|avi|mkv|m4v|mts|r3d|braw)$/i.test(fileName);
   const { target, memberId } = await crewTarget(c, projectId, eventId, video ? "Videos" : "Photos", actAs, sessionNumber);
 
+  // SOP Server-Side Enforcement: Check Lock & Category Upload Attempt Counters
   if (memberId) {
     const existing = (await c.docs.list<Handover>("handovers")).find(
       (x) => x.projectId === projectId && x.eventId === eventId && x.memberId === memberId
@@ -168,6 +178,7 @@ export async function presignFootagePhoto(c: Ctx, projectId: string, eventId: st
   return video ? await presignVideoUpload(c, target, fileName, contentType) : await presignUpload(c, target, fileName, contentType);
 }
 
+/** F5: the properties screenshot goes to <member> / <event> / Verification. Unlimited attempts by SOP. */
 export async function presignProof(c: Ctx, projectId: string, eventId: string, fileName: string, contentType: string, actAs?: string) {
   if (!/^image\//.test(contentType)) throw badRequest("The proof must be an image (screenshot)");
   const { target } = await crewTarget(c, projectId, eventId, "Verification", actAs);
@@ -176,7 +187,7 @@ export async function presignProof(c: Ctx, projectId: string, eventId: string, f
 
 export async function confirmFootagePhoto(c: Ctx, raw: unknown) {
   const x = parse(z.object({ key: z.string().min(1), sizeBytes: z.number().int().min(1), contentType: z.string().optional(), driveId: z.string().optional() }), raw);
-  const { key, sizeBytes } = await finalizeUpload(c, x.key, x.sizeBytes, { skipThumb: true, driveId: x.driveId });
+  const { key, sizeBytes } = await finalizeUpload(c, x.key, x.sizeBytes, { skipThumb: true, driveId: x.driveId }); // no server-side previews: the admin opens the real file from Drive
   const alert = await alertIfNeeded(c);
   return { key, sizeBytes, alert, driveWebUrl: driveWebViewUrl(key) };
 }
@@ -187,6 +198,7 @@ export async function confirmProof(c: Ctx, raw: unknown) {
   return { key, sizeBytes, driveWebUrl: driveWebViewUrl(key) };
 }
 
+/** Merge two file arrays without duplicates (preferring real Google Drive IDs over local/ demo keys, and preserving upload batchNumber 1, 2, 3... and uploadReason). */
 function mergeHandoverFiles(
   existing: HandoverFileItem[] = [],
   incoming: HandoverFileItem[] = [],
@@ -314,7 +326,9 @@ const isFakeSeedHandover = (h: Handover) =>
   (!h.files || h.files.length === 0) &&
   (!h.fileKeys || h.fileKeys.length === 0);
 
+/** Ensure there is ONLY ONE handover record per (projectId, eventId, memberId), merging any duplicates created across multiple upload sessions while tagging Upload #1, Upload #2, Upload #3. */
 const dedupeChains = new Map<string, Promise<unknown>>();
+/** Serialised per studio: concurrent runs (page polling + Convert click) write the same rows in different order and Postgres reports "deadlock detected". */
 export function dedupeAndMergeHandovers(c: Ctx): Promise<Handover[]> {
   const key = c.studio.id;
   const prev = dedupeChains.get(key) ?? Promise.resolve();
@@ -335,6 +349,7 @@ async function dedupeAndMergeHandoversInner(c: Ctx): Promise<Handover[]> {
     if (list.length === 1) {
       const single = list[0];
       let needsSave = false;
+      // If legacy fileKeys exist without files, convert them to file items
       if ((!single.files || single.files.length === 0) && (single.fileKeys?.length ?? 0) > 0) {
         const hydrated = await inspectDriveFileIds(single.fileKeys!);
         if (hydrated.length > 0) {
@@ -366,10 +381,13 @@ async function dedupeAndMergeHandoversInner(c: Ctx): Promise<Handover[]> {
       out.push(single);
       continue;
     }
+    // Filter out fake seed handovers if real uploads exist for the same shoot + crew member
     const real = list.filter((h) => !isFakeSeedHandover(h));
     const pool = real.length > 0 ? real : list;
     const latestResetAt = pool.reduce((max, x) => ((x.resetAt ?? "") > max ? x.resetAt! : max), "");
+    // Sort chronological oldest -> newest so batchNumber 1 = 1st upload, 2 = 2nd upload, 3 = 3rd upload
     const chronological = [...pool].sort((a, b) => (a.submittedAt ?? "").localeCompare(b.submittedAt ?? ""));
+    // Sort so a freshly reset record wins if no newer upload exists; otherwise real Drive files + latest submittedAt wins
     pool.sort((a, b) => {
       if (latestResetAt) {
         const aAfterReset = (a.resetAt ?? "") === latestResetAt || (a.submittedAt ?? "") > latestResetAt ? 1 : 0;
@@ -467,6 +485,7 @@ async function dedupeAndMergeHandoversInner(c: Ctx): Promise<Handover[]> {
       ),
     };
 
+    // Delete all duplicate rows for this (projectId, eventId, memberId) and save only the single merged record
     for (const old of list) {
       if (old.id !== merged.id) await c.docs.remove("handovers", old.id);
     }
@@ -487,6 +506,7 @@ export interface HandoverLookupHints {
   fileKeys?: string[];
 }
 
+/** Sync actual files from the crew member's Google Drive folder (and legacy fileKeys) into the Handover record. */
 async function syncHandoverWithDriveFolder(c: Ctx, h: Handover, hints?: HandoverLookupHints): Promise<Handover> {
   if (!storageConfigured()) return h;
   try {
@@ -510,6 +530,7 @@ async function syncHandoverWithDriveFolder(c: Ctx, h: Handover, hints?: Handover
       return !Number.isNaN(ms) && ms > resetMs + 1000;
     };
 
+    // 1. Check any legacy real Drive fileKeys on h or hints (skip hints.fileKeys if handover was reset)
     const candidateKeys = [...new Set([...(h.fileKeys ?? []), ...(h.resetAt ? [] : hints?.fileKeys ?? [])])].filter(
       (k) => k && !k.startsWith("local/")
     );
@@ -517,6 +538,7 @@ async function syncHandoverWithDriveFolder(c: Ctx, h: Handover, hints?: Handover
     const missingKeys = candidateKeys.filter((k) => !existingKeys.has(k));
     const hydratedFromKeys = (missingKeys.length > 0 ? await inspectDriveFileIds(missingKeys) : []).filter((f) => isAfterReset(f.uploadedAt));
 
+    // 2. Discover files inside the crew member's Google Drive shoot folder (excluding archived / pre-reset files)
     const found = await listCrewDriveFolderFiles(memberName, evLabel, {
       projectId: h.projectId,
       eventId: h.eventId,
@@ -570,6 +592,7 @@ async function syncHandoverWithDriveFolder(c: Ctx, h: Handover, hints?: Handover
       return h;
     }
 
+    // Filter out any local/ fake items and any pre-reset items when we have real Drive items
     const existingReal = (h.files ?? []).filter((f) => !f.key.startsWith("local/") && isAfterReset(f.uploadedAt));
     const mergedFiles = mergeHandoverFiles(existingReal, driveItems, memberName);
     const photos = mergedFiles.filter((f) => f.type === "photo").length;
@@ -628,6 +651,7 @@ async function syncHandoverWithDriveFolder(c: Ctx, h: Handover, hints?: Handover
   }
 }
 
+/** Admin File Management & Internal Media Viewer: sign fresh short-lived URLs for viewing inside CRM, downloading original, and opening in Google Drive. */
 export async function handoverFileUrls(
   c: Ctx,
   handoverId: string,
@@ -644,6 +668,7 @@ export async function handoverFileUrls(
     );
   }
   if (!h && o.hints?.projectId && o.hints?.eventId) {
+    // Handover existed only in client localStorage so far — create a canonical record and sync from Google Drive
     const memId = c.user.role === "crew" ? c.user.memberId : o.hints.memberId;
     if (memId) h = {
       id: `h_${o.hints.projectId}_${o.hints.eventId}_${memId}`,
@@ -660,6 +685,7 @@ export async function handoverFileUrls(
   if (!h) throw notFound("Handover not found");
   if (c.user.role === "crew" && h.memberId !== c.user.memberId) throw forbidden("This handover is not yours");
 
+  // Always sync with Google Drive if files array is empty, has local/ placeholders, or is missing Drive URLs
   const realCount = (h.files ?? []).filter((f) => !f.key.startsWith("local/")).length;
   if (realCount === 0 || realCount < (h.photos ?? 0) + (h.videos ?? 0) || !h.driveFolderUrl) {
     h = await syncHandoverWithDriveFolder(c, h, o.hints);
@@ -816,6 +842,7 @@ export async function submitHandover(c: Ctx, raw: unknown): Promise<Handover> {
       for (const l of driveLinks(h.link)) if (!DRIVE_RE.test(l)) throw badRequest("Each footage link must be a Google Drive link");
     }
 
+    // Deduplicate existing handovers for this studio first so there is never more than 1 record per (projectId, eventId, memberId)
     const allExisting = await dedupeAndMergeHandovers(c);
     const prev = allExisting.find((x) => x.projectId === h.projectId && x.eventId === h.eventId && x.memberId === memberId);
 
@@ -830,7 +857,8 @@ export async function submitHandover(c: Ctx, raw: unknown): Promise<Handover> {
     const actor = await actorLabel(c, memberId);
     const now = nowIso();
 
-    const planDefaultMax = 1;
+    const planDefaultMax = 1; // Business plan gets 3 attempts; other plans get 1 unless Admin grants extra
+    // Calculate attempt counters & category statuses first so we know the current batchNumber (1, 2, 3...)
     let photoMaxAttempts = Math.max(planDefaultMax, prev?.photoMaxAttempts ?? h.photoMaxAttempts ?? planDefaultMax);
     let videoMaxAttempts = Math.max(planDefaultMax, prev?.videoMaxAttempts ?? h.videoMaxAttempts ?? planDefaultMax);
     let photoAttemptsUsed = prev?.photoAttemptsUsed ?? h.photoAttemptsUsed ?? ((prev?.photos ?? 0) > 0 && !isFakeSeedHandover(prev!) ? 1 : 0);
@@ -862,6 +890,7 @@ export async function submitHandover(c: Ctx, raw: unknown): Promise<Handover> {
       h.uploadReason?.trim() ||
       (incomingBatchNum === 1 ? "First Upload" : undefined);
 
+    // direct uploads: remember where the member's folder and session folder are in Drive, so the admin can open either
     let where: { driveFolderUrl?: string; folderPath?: string } = {
       driveFolderUrl: prev?.driveFolderUrl,
       folderPath: prev?.folderPath,
@@ -881,18 +910,19 @@ export async function submitHandover(c: Ctx, raw: unknown): Promise<Handover> {
           }).catch(() => undefined);
           currentSessionFolderUrl = sf?.url;
         }
-      } catch { }
+      } catch { /* the record is still saved; only the folder link is missing */ }
     }
 
     const prevResetMs = prev?.resetAt ? Date.parse(prev.resetAt) : NaN;
     const isFreshAfterReset = (uploadedAt?: string) => {
       if (Number.isNaN(prevResetMs)) return true;
-      if (!uploadedAt) return true;
+      if (!uploadedAt) return true; // brand-new item without timestamp gets stamped with `now`
       const ms = Date.parse(uploadedAt);
       return Number.isNaN(ms) || ms > prevResetMs + 1000;
     };
     const incomingFreshFiles = (h.files ?? []).filter((f) => isFreshAfterReset(f.uploadedAt));
 
+    // UNION previous files and incoming files so uploading a 2nd or 3rd batch accumulates into the SAME single handover record with batchNumber 1, 2, 3!
     const mergedFiles: HandoverFileItem[] = mergeHandoverFiles(
       prev?.files ?? [],
       incomingFreshFiles,
@@ -908,6 +938,7 @@ export async function submitHandover(c: Ctx, raw: unknown): Promise<Handover> {
     const totalSizeGb = mergedFiles.length > 0 ? Math.round((totalBytes / 1024 ** 3) * 100) / 100 : (h.sizeGb ?? prev?.sizeGb ?? 0);
 
     const incomingFreshScreenshots = (h.screenshots ?? []).filter((sc) => isFreshAfterReset(sc.uploadedAt));
+    // Ignore stale proofKey sent from an unrefreshed tab during a photo/video batch if the handover was reset
     const effectiveProofKey =
       h.batchCategory === "screenshot"
         ? h.proofKey
@@ -942,6 +973,7 @@ export async function submitHandover(c: Ctx, raw: unknown): Promise<Handover> {
       });
     }
 
+    // Handle unlimited screenshots / proof submission
     let screenshots: HandoverScreenshot[] = [...(prev?.screenshots ?? [])];
     for (const sc of incomingFreshScreenshots) {
       if (!screenshots.some((x) => x.key === sc.key)) screenshots.unshift(sc);
@@ -1118,6 +1150,7 @@ export async function setHandoverStatus(c: Ctx, id: string, status: Handover["st
 
   if (status === "rejected") {
     const why = reason!.trim();
+    // Admin Reject automatically restores re-upload permission and unlocks session
     patch.locked = false;
     patch.photoStatus = (h.photos ?? 0) > 0 ? "rejected" : h.photoStatus;
     patch.photoRejectedReason = why;
@@ -1175,6 +1208,7 @@ export async function setHandoverStatus(c: Ctx, id: string, status: Handover["st
   return next;
 }
 
+/** SOP Section 5: Crew Finish & Lock — validates uploads + proof, then locks the session against further uploads. */
 export async function lockHandover(c: Ctx, id: string) {
   const h = await c.docs.get<Handover>("handovers", id);
   if (!h) throw notFound("Handover record not found");
@@ -1207,6 +1241,7 @@ export async function lockHandover(c: Ctx, id: string) {
   return next;
 }
 
+/** SOP Section 5: Admin Unlock — unlocks a locked upload session and records who unlocked it. */
 export async function unlockHandover(c: Ctx, id: string, note?: string) {
   let h = await c.docs.get<Handover>("handovers", id);
   if (!h) {
@@ -1241,6 +1276,7 @@ export async function unlockHandover(c: Ctx, id: string, note?: string) {
   return next;
 }
 
+/** SOP Section 3 & 5: Admin Grants Additional Attempts for Photos or Videos. */
 export async function grantHandoverAttempts(c: Ctx, id: string, raw: unknown) {
   const x = parse(z.object({
     category: z.enum(["photo", "video"]),
@@ -1301,6 +1337,7 @@ export async function grantHandoverAttempts(c: Ctx, id: string, raw: unknown) {
   return next;
 }
 
+/** SOP Section 3 & 5: Crew Requests Additional Upload Attempts or Session Unlock. */
 export async function requestHandoverPermission(c: Ctx, id: string, raw: unknown) {
   const x = parse(z.object({
     category: z.enum(["photo", "video", "unlock"]),
@@ -1393,6 +1430,7 @@ export async function requestHandoverPermission(c: Ctx, id: string, raw: unknown
   return next;
 }
 
+/** SOP Section 4: Admin Category-Level Review (Approve / Reject Photos, Videos, Screenshots, or All independently). */
 export async function reviewHandoverCategory(c: Ctx, id: string, raw: unknown) {
   const x = parse(z.object({
     category: z.enum(["photo", "video", "screenshot", "all"]),
@@ -1418,6 +1456,7 @@ export async function reviewHandoverCategory(c: Ctx, id: string, raw: unknown) {
   const patch: Partial<Handover> = {};
 
   if (x.decision === "rejected") {
+    // Unlock session so crew can re-upload the rejected category, while preserving the other category!
     patch.locked = false;
     if (x.category === "photo") {
       patch.photoStatus = "rejected";
@@ -1425,6 +1464,7 @@ export async function reviewHandoverCategory(c: Ctx, id: string, raw: unknown) {
       patch.photoRejectedBy = actor.name;
       patch.photoRejectedAt = now;
       patch.photoReuploadGranted = true;
+      // Even if normal 3 attempts are exhausted, automatically provide re-upload permission
       const used = h.photoAttemptsUsed ?? 0;
       const max = h.photoMaxAttempts ?? 1;
       if (used >= max) patch.photoMaxAttempts = used + 1;
@@ -1463,6 +1503,7 @@ export async function reviewHandoverCategory(c: Ctx, id: string, raw: unknown) {
       reason: why,
     });
   } else {
+    // Approved category
     if (x.category === "photo") {
       patch.photoStatus = "approved";
       patch.photoRejectedReason = undefined;
@@ -1515,6 +1556,7 @@ export async function reviewHandoverCategory(c: Ctx, id: string, raw: unknown) {
   return next;
 }
 
+/** SOP Section 6: Admin Rejects a Specific File with Reason (keeps file in history, restores category re-upload permission). */
 export async function rejectHandoverFile(c: Ctx, id: string, raw: unknown) {
   const x = parse(z.object({
     fileKey: z.string().min(1),
@@ -1579,6 +1621,7 @@ export async function rejectHandoverFile(c: Ctx, id: string, raw: unknown) {
   return next;
 }
 
+/** SOP Section 6: Delete SOP — Deletes the actual file from Google Drive first, confirms deletion, updates DB record, file count, storage usage, and audit log. */
 export async function deleteHandoverFile(c: Ctx, id: string, fileKey: string) {
   const h = await c.docs.get<Handover>("handovers", id);
   if (!h) throw notFound("Handover record not found");
@@ -1591,10 +1634,12 @@ export async function deleteHandoverFile(c: Ctx, id: string, fileKey: string) {
   const sizeBytes = target?.sizeBytes ?? screenshotTarget?.sizeBytes ?? 0;
   const fileName = target?.fileName ?? screenshotTarget?.fileName ?? h.proofName ?? fileKey;
 
+  // Step 1: Delete from Google Drive storage provider first (throws on Drive failure so DB stays consistent)
   if (!fileKey.startsWith("local/") && storageConfigured()) {
     await deletePhoto(c, fileKey, sizeBytes, [target?.thumbKey]);
   }
 
+  // Step 2: Update handover record counts, storage calculation, and audit log
   const actor = await actorLabel(c);
   const remainingFiles = (h.files ?? []).filter((f) => f.key !== fileKey);
   const remainingKeys = (h.fileKeys ?? []).filter((k) => k !== fileKey);
@@ -1630,12 +1675,14 @@ export async function deleteHandoverFile(c: Ctx, id: string, fileKey: string) {
   return { handover: next, deletedKey: fileKey, fileName };
 }
 
+/** SOP Section 8 & 10: Connect Approved Handover to Post-Production Tasks & Deliverables. */
 export async function linkHandoverToPostProduction(c: Ctx, id: string) {
   const h = await c.docs.get<Handover>("handovers", id);
   if (!h) throw notFound("Handover record not found");
   const p = await getProject(c, h.projectId);
   const actor = await actorLabel(c);
 
+  // Ensure editing tasks exist for project deliverables
   await createTasksFromDeliverables(c, h.projectId);
 
   const folderLink = h.driveFolderUrl || h.link;
@@ -1666,6 +1713,7 @@ export async function linkHandoverToPostProduction(c: Ctx, id: string) {
   return { handover: next, linkedTasks: linkedCount };
 }
 
+/** Ch 9.1 B: the admin clicks Received — the exact time is stored, with the disk / folder it was copied to. */
 export async function markHandoverReceived(c: Ctx, id: string, storedAt: string) {
   const h = await c.docs.get<Handover>("handovers", id);
   if (!h) throw notFound("Footage record not found");
@@ -1676,6 +1724,8 @@ export async function markHandoverReceived(c: Ctx, id: string, storedAt: string)
   return next;
 }
 
+// =============== TASKS / EDITORS ===============
+/** Editors AND crew (photographers / videographers) can be assigned editing tasks; both only ever see and touch their own. */
 export const isTaskWorker = (c: Ctx) => c.user.role === "editor" || c.user.role === "crew";
 
 export async function listTasks(c: Ctx, f: { projectId?: string; status?: string; editorId?: string } = {}) {
@@ -1763,7 +1813,7 @@ export async function setTaskStatus(c: Ctx, taskId: string, status: TaskStatus) 
   const patch: Partial<Task> = { status };
   if (status === "editing" && t.status === "ready") patch.internalNote = undefined;
   if (!isTaskWorker(c) && status !== "ready") patch.sentToClientAt = undefined;
-  if (!isTaskWorker(c) && status === "ready" && t.sentToClientAt) patch.sentToClientAt = undefined;
+  if (!isTaskWorker(c) && status === "ready" && t.sentToClientAt) patch.sentToClientAt = undefined; // admin moved it back to "Pending Admin Review"
   if (status === "editing" && !t.start) patch.start = today();
   if (status === "done") { patch.approvedUnits = Array.from({ length: t.unitsTotal }, (_, i) => i + 1); patch.clientComment = undefined; }
   const next = (await c.docs.patch<Task>("tasks", taskId, patch))!;
@@ -1786,19 +1836,21 @@ export async function sendToClient(c: Ctx, taskId: string, notify = true) {
   if (!hasEdited(t)) throw badRequest("No edited file or link");
   if (t.status === "done") throw badRequest("Already approved");
   if (t.status !== "ready" && notify && isTaskWorker(c)) throw badRequest("Editor must mark it Ready for review first");
+  // One link per review round: if the client already submitted a review on the current link, a NEW link (round 2, 3 …) is created and the old one is closed.
   const used = !!t.reviewToken && (t.reviews ?? []).some((r) => !r.token || r.token === t.reviewToken);
   const token = !t.reviewToken || used ? randomToken(18) : t.reviewToken;
   await addPublicToken(token, "review", c.studio.id, taskId);
   const links = [...(t.reviewLinks ?? [])];
   if (t.reviewToken && !links.some((l) => l.token === t.reviewToken)) links.push({ token: t.reviewToken, round: links.length + 1, at: t.sentToClientAt ?? nowIso(), version: t.version });
   if (!links.some((l) => l.token === token)) links.push({ token, round: links.length + 1, at: nowIso(), version: t.version });
-  const next = (await c.docs.patch<Task>("tasks", taskId, { status: "ready", reviewLinks: links, reviewToken: token, sentToClientAt: nowIso(), internalNote: undefined, versions: [...(t.versions ?? []).filter((v) => v.v !== t.version), { v: t.version, at: nowIso(), link: t.outputLink, unitKeys: t.unitKeys, videoKey: t.videoKey, videoKeys: t.videoKeys, pdfKey: t.pdfKey }], reviewLog: [...(t.reviewLog ?? []), { at: nowIso(), kind: "sent" }] }))!;
+  const next = (await c.docs.patch<Task>("tasks", taskId, { status: "ready", reviewLinks: links, reviewToken: token, sentToClientAt: nowIso(), internalNote: undefined, versions: [...(t.versions ?? []).filter((v) => v.v !== t.version), { v: t.version, at: nowIso(), link: t.outputLink, unitKeys: t.unitKeys, videoKey: t.videoKey, videoKeys: t.videoKeys, pdfKey: t.pdfKey }], reviewLog: [...(t.reviewLog ?? []), { at: nowIso(), kind: "sent" }] }))!; // Ch 12.1 / R10: every version is kept, including the real uploaded pages/video/PDF at the time it was sent, for side-by-side comparison later
   const link = publicUrl(`/review/${token}`);
   const msg = notify ? await message(c, { projectId: p.id, to: p.clientPhone, toName: p.clientName, template: "review_ready", text: `Hi ${p.clientName}, your ${t.title} is ready for review: ${link} — please Approve or Request changes.` }) : undefined;
   await log(c, "Post", notify ? "Sent" : "Link", notify ? `Sent "${t.title}" to ${p.clientName} for review` : `Review link created for "${t.title}" (${p.clientName})`, `/projects/${p.id}?tab=delivery`);
   return { task: next, link, message: msg };
 }
 
+/** Approve (balance request + auto-complete may follow) or ask for changes (back to the editor with the comment). */
 export async function clientReview(c: Ctx, taskId: string, approve: boolean, comment?: string) {
   return await tx(async () => {
     const t = await getTask(c, taskId);
@@ -1812,7 +1864,7 @@ export async function clientReview(c: Ctx, taskId: string, approve: boolean, com
       await afterApproval(c, t.projectId);
     } else {
       const text = comment!.trim().slice(0, 1000);
-      const free = c.studio.business.freeRounds ?? 2;
+      const free = c.studio.business.freeRounds ?? 2; // Ch 12: free correction rounds
       const over = roundsUsed(t) + 1 > free;
       if (over && !t.extraRoundAllowed) throw badRequest(`The ${free} free correction round(s) are already used. Please contact the studio to allow another round.`);
       await c.docs.patch<Task>("tasks", t.id, { status: "changes", clientComment: text, sentToClientAt: undefined, version: t.version + 1, extraRound: over || t.extraRound, ...(over ? { extraRoundAllowed: undefined } : {}), reviewLog: [...(t.reviewLog ?? []), { at: nowIso(), kind: "changes", note: text }] });
@@ -1826,6 +1878,10 @@ export async function clientReview(c: Ctx, taskId: string, approve: boolean, com
   });
 }
 
+/**
+ * After a deliverable is approved: when EVERYTHING is approved → project stage "Ready for print" (Ch 13.1), the "after editing" payment
+ * milestone becomes due and the client is asked for it (or the legacy "balance after editing" request), then auto-complete.
+ */
 async function afterApproval(c: Ctx, projectId: string) {
   const p = await c.docs.get<Project>("projects", projectId);
   if (!p) return;
@@ -1846,12 +1902,13 @@ async function afterApproval(c: Ctx, projectId: string) {
   await autoComplete(c, projectId);
 }
 
+// ---------- footage hand-off to editors (runs from the daily job and right after an upload) ----------
 export async function handOffEvent(c: Ctx, projectId: string, eventId: string, day: string) {
   const p = await c.docs.get<Project>("projects", projectId);
   const ev = p?.events.find((e) => e.id === eventId);
   if (!p || !ev || addDays(ev.date, 1) > day) return { handedOff: 0, alerts: 0 };
   const hhmm = c.studio.business.footageHandoffTime ?? "09:00";
-  if (day === today() && addDays(ev.date, 1) === day && timeNow() < hhmm) return { handedOff: 0, alerts: 0 };
+  if (day === today() && addDays(ev.date, 1) === day && timeNow() < hhmm) return { handedOff: 0, alerts: 0 }; // before the hand-off time on the first day
   const out = { handedOff: 0, alerts: 0 };
   const links = (await c.docs.list<Handover>("handovers")).filter((h) => h.projectId === p.id && h.eventId === ev.id && h.link && h.status !== "rejected").flatMap((h) => driveLinks(h.link!));
   for (const t of await c.docs.list<Task>("tasks")) {
@@ -1875,13 +1932,14 @@ export async function createTasksFromDeliverables(c: Ctx, projectId: string) {
   const existing = new Set((await c.docs.list<Task>("tasks")).filter((t) => t.projectId === projectId).map((t) => t.deliverableId));
   const fresh: Task[] = p.deliverables.filter((d) => !existing.has(d.id)).map((d) => ({
     id: uid("t"), projectId, deliverableId: d.id, eventId: p.events.find((e) => !e.cancelled)?.id, title: d.name, kind: d.kind, status: "upcoming", unitsTotal: d.units, unitLabel: d.unitLabel, unitsDone: [], approvedUnits: [], version: 1,
-    due: planDue(planOf(c.studio.business, p), { title: d.name, kind: d.kind }, p),
+    due: planDue(planOf(c.studio.business, p), { title: d.name, kind: d.kind }, p), // Ch 10.2 deadline plan
   }));
   for (const t of fresh) await c.docs.put("tasks", t);
   if (fresh.length) await log(c, "Post", "Created", `Created ${fresh.length} editing task${fresh.length > 1 ? "s" : ""} for ${p.clientName}`, `/projects/${projectId}`);
   return fresh;
 }
 
+// =============== client review page (public) + legacy sheet-wise proof ===============
 export async function reviewByToken(token: string) {
   const r = await resolvePublicToken(token, "review");
   return r ?? undefined;
@@ -1892,6 +1950,7 @@ export async function publicReviewView(c: Ctx, taskId: string, token?: string) {
   if (token && t.reviewToken && token !== t.reviewToken) return { superseded: true, title: t.title, kind: t.kind, version: t.version, status: t.status, open: false, clientName: p.clientName, studio: { name: c.studio.brand.name, logo: c.studio.brand.logo } };
   if (!t.reviewToken) throw notFound("This review link is not open");
   const open = t.status === "done" || !!t.sentToClientAt;
+  // F10/F11: real uploaded album pages / review video are served through fresh short-lived signed URLs, same private-bucket rule as the photo gallery.
   const unitUrls = open && t.unitKeys?.length ? await signGetUrls(t.unitKeys.map((k) => ({ key: k }))) : [];
   const videoUrl = open && t.videoKey ? await signGetUrl(t.videoKey) : undefined;
   const videoUrls = open ? (await Promise.all([t.videoKey, ...(t.videoKeys ?? [])].filter(Boolean).map((k) => signGetUrl(k as string, 7200)))).filter(Boolean) : [];
@@ -1905,6 +1964,8 @@ export async function publicReviewView(c: Ctx, taskId: string, token?: string) {
   };
 }
 
+// ---------------- F10/F11: designer/editor upload real album pages / review video to R2 ----------------
+/** Edited files are saved in Drive as "<Client> - <Event> - <Deliverable>.<ext>" so the studio can tell them apart at a glance. */
 async function editedFileName(c: Ctx, t: Task, original: string, suffix = ""): Promise<string> {
   const p = await getProject(c, t.projectId).catch(() => undefined);
   const ev = p?.events.find((e) => e.id === t.eventId) ?? p?.events.find((e) => !e.cancelled);
@@ -1935,6 +1996,7 @@ export async function confirmTaskVideo(c: Ctx, taskId: string, raw: unknown) {
   return await c.docs.patch<Task>("tasks", taskId, { videoKey: up.key, videoKeys: [], uploadedAt: nowIso() });
 }
 
+/** An edited deliverable exists: Drive link, uploaded PDF, uploaded video or uploaded pages. */
 function hasEdited(t: Task): boolean { return !!(t.outputLink || t.pdfKey || t.videoKey || t.unitKeys?.some(Boolean)); }
 
 export async function presignTaskPdf(c: Ctx, taskId: string, fileName: string, contentType: string) {
@@ -1950,6 +2012,7 @@ export async function confirmTaskPdf(c: Ctx, taskId: string, raw: unknown) {
   await log(c, "Task", "Upload", `${c.actor} uploaded the edited album PDF for "${t.title}"`, "/post-production").catch(() => {});
   return await c.docs.patch<Task>("tasks", taskId, { pdfKey: up.key, uploadedAt: nowIso() });
 }
+/** Admin: what the editor delivered, with an "open in our Drive" link and a short-lived "open in the CRM gallery" link for each file. */
 export async function taskEditedFiles(c: Ctx, taskId: string) {
   const t = await getTask(c, taskId);
   if (isTaskWorker(c) && t.editorId !== c.user.memberId) throw forbidden("This task is not yours");
@@ -1965,7 +2028,7 @@ export async function taskEditedFiles(c: Ctx, taskId: string) {
 export const CommentInput = z.object({
   taskId: zId, unit: z.number().int().min(1).max(10000), x: z.number().min(0).max(100).optional(), y: z.number().min(0).max(100).optional(),
   timestamp: z.number().min(0).max(100_000).optional(), text: z.string().trim().max(1000).optional(), voiceSeconds: z.number().min(0).max(600).optional(),
-  audio: z.string().max(1_500_000).optional(), transcript: z.string().trim().max(2000).optional(), version: z.number().int().min(1).optional(),
+  audio: z.string().max(1_500_000).optional(), transcript: z.string().trim().max(2000).optional(), version: z.number().int().min(1).optional(), // Ch 12.2: voice note + its text
 }).refine((v) => v.text || v.voiceSeconds || v.audio || v.transcript, "Write a comment or record a voice note");
 
 export async function addComment(c: Ctx, raw: unknown) {
@@ -1990,6 +2053,7 @@ const CorrectionIn = z.object({
   videoNo: z.number().int().min(0).max(10000), timestamp: z.number().min(0).max(1_000_000).optional(), frame: z.number().int().min(0).max(100_000_000).optional(),
   text: z.string().trim().max(1000).optional(), audio: z.string().max(2_500_000).optional(), voiceSeconds: z.number().min(0).max(600).optional(),
 }).refine((v) => v.text || v.audio, "Each correction needs a text or a voice message");
+/** Client review submission: ONE outcome ("No Correction" or "Correction Required" with ≥1 timestamped text/voice corrections). Saved on the task + as proofComments, so the Admin dashboard and the exact assigned Editor both hold it. */
 export async function submitReview(c: Ctx, taskId: string, raw: unknown, token?: string) {
   const x = parse(z.object({ outcome: z.enum(["no_correction", "correction_required"]), corrections: z.array(CorrectionIn).max(500).default([]) }), raw);
   const t0 = await getTask(c, taskId);
@@ -2025,6 +2089,7 @@ async function recount(c: Ctx, taskId: string) {
   const cms = (await c.docs.list<ProofComment>("proofComments")).filter((k) => k.taskId === taskId && k.reviewId);
   await c.docs.patch<Task>("tasks", taskId, { reviews: (t.reviews ?? []).map((r) => ({ ...r, corrections: cms.filter((k) => k.reviewId === r.id).length })) });
 }
+/** Admin: fix the wording of one client correction. */
 export async function editCorrection(c: Ctx, taskId: string, cid: string, text: string) {
   const cm = (await c.docs.list<ProofComment>("proofComments")).find((k) => k.id === cid && k.taskId === taskId);
   if (!cm) throw notFound("Correction not found");
@@ -2032,6 +2097,7 @@ export async function editCorrection(c: Ctx, taskId: string, cid: string, text: 
   if (!v && !cm.audio) throw badRequest("Write the correction text");
   return await c.docs.patch<ProofComment>("proofComments", cid, { text: v || undefined });
 }
+/** Admin: delete one correction. */
 export async function deleteCorrection(c: Ctx, taskId: string, cid: string) {
   const cm = (await c.docs.list<ProofComment>("proofComments")).find((k) => k.id === cid && k.taskId === taskId);
   if (!cm) throw notFound("Correction not found");
@@ -2039,6 +2105,7 @@ export async function deleteCorrection(c: Ctx, taskId: string, cid: string) {
   await recount(c, taskId);
   return { ok: true };
 }
+/** Admin: clear a whole client review round (its outcome and all its corrections). */
 export async function clearReview(c: Ctx, taskId: string, reviewId: string) {
   const t = await getTask(c, taskId);
   if (!(t.reviews ?? []).some((r) => r.id === reviewId)) throw notFound("Review not found");
@@ -2080,6 +2147,8 @@ export async function submitRevision(c: Ctx, taskId: string) {
   return next;
 }
 
+// =============== Ch 10–12: deadline plan, album template, internal review, correction summary ===============
+/** Fill due dates of open tasks from the plan (only empty ones, unless `overwrite`). */
 export async function applyDeadlinePlan(c: Ctx, projectId: string, overwrite = false) {
   const p = await getProject(c, projectId);
   const plan = planOf(c.studio.business, p);
@@ -2101,6 +2170,7 @@ export async function setAlbumTemplate(c: Ctx, taskId: string, templateId: strin
   await log(c, "Post", "Updated", `Album template ${tp.code} chosen by ${by}`, "/post-production");
   return next;
 }
+/** Internal review (Ch 12.1): the admin sends work back to the editor BEFORE the client sees it. */
 export async function sendBack(c: Ctx, taskId: string, note: string) {
   const t = await getTask(c, taskId);
   if (t.status === "done" || !hasEdited(t)) throw badRequest("Nothing to send back yet");
@@ -2116,6 +2186,7 @@ export async function closeTask(c: Ctx, taskId: string) {
   if (t.status !== "done") throw badRequest("Only an approved task can be closed");
   return (await c.docs.patch<Task>("tasks", taskId, { closedAt: nowIso() }))!;
 }
+/** R10: sign the stored page/video keys of one past version (by its version number) so the admin side can show it in a side-by-side viewer against the current version — same short-lived signed-URL rule as everywhere else. */
 export async function versionUrls(c: Ctx, taskId: string, v: number) {
   const t = await getTask(c, taskId);
   const ver = t.versions?.find((x) => x.v === v);
@@ -2126,12 +2197,15 @@ export async function versionUrls(c: Ctx, taskId: string, v: number) {
   const pdfUrl = ver.pdfKey ? await signGetUrl(ver.pdfKey, 3600) : undefined;
   return { v: ver.v, at: ver.at, link: ver.link, unitUrls: unitUrls.map((u) => u.url), videoUrl, videoUrls, pdfUrl };
 }
+/** Ch 12.2: all comments of a task turned into a numbered instruction list (rule-based here; an LLM can replace `consolidate`). Editable by the editor. */
 export async function instructions(c: Ctx, taskId: string) {
   const t = await getTask(c, taskId);
   const comments = (await c.docs.list<ProofComment>("proofComments")).filter((x) => x.taskId === taskId && !x.resolved);
   return { items: consolidate(comments, t.unitLabel, t.kind === "video" || t.kind === "highlight"), total: comments.length };
 }
 
+
+/** Admin "Reset upload": clears this crew member's upload for ONE event so they can upload from scratch (1 fresh attempt). Drive files are sent to the Drive trash. */
 export async function resetHandoverUpload(c: Ctx, id: string, raw: unknown) {
   const x = parse(
     z.object({
@@ -2171,12 +2245,14 @@ export async function resetHandoverUpload(c: Ctx, id: string, raw: unknown) {
         ...(h.screenshots ?? []).map((s) => s.key),
         ...(h.proofKey ? [h.proofKey] : []),
       ];
+      // Only files belonging to THIS event (or inside its folder) are archived — archiveDriveFiles skips any file stamped with a different eventId.
       const { target } = await crewTarget(c, h.projectId, h.eventId, null, h.memberId);
       archived = await archiveDriveFiles(c, target, ids, h.eventId);
     } catch (e) {
       throw badRequest(`Could not delete the Drive files (${e instanceof Error ? e.message : "Drive error"}). Nothing was reset.`);
     }
   }
+  // Remove any duplicate handover rows for this exact (projectId, eventId, memberId) so old files never merge back
   await c.docs.removeWhere<Handover>(
     "handovers",
     (item) => item.id !== h!.id && item.projectId === h!.projectId && item.eventId === h!.eventId && item.memberId === h!.memberId

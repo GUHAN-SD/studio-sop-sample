@@ -1,3 +1,4 @@
+// Payments: record / refund, payment requests, final-files release. Money rules are enforced here, not in the UI.
 import { z } from "zod";
 import type { Payment, VoidedPayment } from "../domain/types.js";
 import { completionBlockers, isHardDeliverable, projectMoney } from "../domain/rules.js";
@@ -50,6 +51,7 @@ export async function recordPayment(c: Ctx, raw: unknown): Promise<Payment> {
   });
 }
 
+/** If the studio switched on "move finished projects to Completed", do it as soon as nothing is pending. */
 export async function autoComplete(c: Ctx, projectId: string) {
   if (!c.studio.business.autoComplete) return false;
   const p = await c.docs.get<import("../domain/types.js").Project>("projects", projectId);
@@ -73,6 +75,7 @@ export async function sendPaymentRequest(c: Ctx, projectId: string) {
   return msg;
 }
 
+/** Final photos & videos go to the client only when the balance is zero (or the owner overrides with a reason). */
 export async function releaseFinal(c: Ctx, projectId: string, raw: unknown) {
   const { link, override } = parse(z.object({ link: z.string().trim(), override: z.string().trim().min(3).max(200).optional() }), raw);
   const p = await getProject(c, projectId);
@@ -81,7 +84,7 @@ export async function releaseFinal(c: Ctx, projectId: string, raw: unknown) {
   const next = await patchProject(c, projectId, (x) => {
     x.released = true; x.driveLink = link; x.stage = "delivered";
     x.steps.forEach((st) => { if (st.label === "Delivery") { st.done = true; st.date = today(); } });
-    x.deliverables.forEach((d) => { if (!isHardDeliverable(d) && d.status !== "delivered") { d.status = "delivered"; d.deliveredAt = nowIso(); } });
+    x.deliverables.forEach((d) => { if (!isHardDeliverable(d) && d.status !== "delivered") { d.status = "delivered"; d.deliveredAt = nowIso(); } }); // Ch 13.3
   });
   await tryComplete(c, projectId);
   const msg = await message(c, { projectId, to: p.clientPhone, toName: p.clientName, template: "final_delivery", text: `Hi ${p.clientName}, your final photos & videos are ready! Download: ${link}. Thank you for choosing ${c.studio.brand.name}` });
@@ -89,6 +92,10 @@ export async function releaseFinal(c: Ctx, projectId: string, raw: unknown) {
   return { project: next, message: msg };
 }
 
+/**
+ * Ch 18: money is never hard-deleted. "Deleting" a payment takes it out of the totals and reports but keeps the whole record
+ * (who, when, why) in `voidedPayments`. The Completed-project lock applies too.
+ */
 export async function voidPayment(c: Ctx, id: string, reason: string, alreadyKept = false): Promise<VoidedPayment> {
   const pay = await c.docs.get<Payment>("payments", id);
   if (!pay) throw notFound("Payment not found");

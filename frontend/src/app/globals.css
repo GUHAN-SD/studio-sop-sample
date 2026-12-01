@@ -2,6 +2,10 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ============================================================================
+   STUDIO CRM WARM CREAM & CARAMEL SYSTEM (LIGHT MODE DEFAULT)
+   CANVAS: #FAF6F0 · ACCENT: #C48A5A · SAND WELL: #E7D6C1 · BUTTON: #6B4A3A
+   ============================================================================ */
 :root,
 [data-theme="teal"],
 [data-theme="indigo"],
@@ -9,47 +13,76 @@
 [data-theme="amber"],
 [data-theme="cobalt"] {
   --page: 250 246 240;
+  /* #FAF6F0 Warm Ivory Canvas */
   --card: 255 253 249;
+  /* #FFFDF9 Crisp elevated surface */
   --field: 241 230 216;
+  /* #F1E6D8 Recessed sand track / input fill */
   --line: 231 214 193;
+  /* #E7D6C1 Warm sand hairline border */
   --ink: 35 20 11;
+  /* #23140B Deep Espresso Ink */
   --muted: 110 83 64;
+  /* #6E5340 Warm muted secondary text */
   --brand: 196 138 90;
+  /* #C48A5A Warm Caramel Accent */
   --brand-soft: 231 214 193;
+  /* #E7D6C1 Soft sand tint */
   --accent: 196 138 90;
+  /* #C48A5A Warm Caramel */
   --accent-soft: 231 214 193;
   --ok: 107 74 58;
+  /* #6B4A3A Warm Cocoa */
   --ok-soft: 231 214 193;
   --warn: 143 91 52;
+  /* #8F5B34 Deep Caramel */
   --warn-soft: 241 230 216;
   --bad: 107 74 58;
+  /* #6B4A3A */
   --bad-soft: 231 214 193;
   --info: 196 138 90;
+  /* #C48A5A */
   --info-soft: 231 214 193;
 
   --t-50: 250 246 240;
+  /* #FAF6F0 */
   --t-100: 241 230 216;
+  /* #F1E6D8 */
   --t-200: 231 214 193;
+  /* #E7D6C1 */
   --t-300: 215 186 154;
   --t-400: 204 160 118;
   --t-500: 196 138 90;
+  /* #C48A5A */
   --t-600: 143 91 52;
   --t-700: 107 74 58;
+  /* #6B4A3A */
   --t-800: 44 24 14;
   --t-900: 28 13 6;
+  /* #1C0D06 */
   --t2-500: 196 138 90;
   --t2-600: 107 74 58;
 }
 
+/* ============================================================================
+   DARK MODE THEME (WARM ESPRESSO GLASSMORPHISM + #C48A5A + #E7D6C1 + #6B4A3A)
+   ============================================================================ */
 html[data-mode="dark"] {
   color-scheme: dark;
   --page: 18 10 6;
+  /* #120A06 Deep Espresso Canvas */
   --card: 34 19 11;
+  /* #22130B Elevated Espresso Surface */
   --field: 26 14 8;
+  /* #1A0E08 Recessed Input / Pill Track */
   --line: 69 52 44;
+  /* #45342C Subtle Warm Rim Border */
   --ink: 250 246 240;
+  /* #FAF6F0 Warm Ivory Primary Text */
   --muted: 212 191 168;
+  /* #D4BFA8 Warm Muted Secondary Text */
   --brand: 196 138 90;
+  /* #C48A5A Warm Caramel */
   --brand-soft: 56 33 20;
   --accent-soft: 56 33 20;
   --ok-soft: 56 33 20;
@@ -58,6 +91,7 @@ html[data-mode="dark"] {
   --info-soft: 56 33 20;
 }
 
+/* Replace #F0EDE5 Light Colour surfaces with Pure Black (#000000) */
 html[data-mode="dark"] .bg-\[\#F0EDE5\],
 html[data-mode="dark"] .bg-\[\#F0EDE5\]\/95,
 html[data-mode="dark"] .bg-\[\#F0EDE5\]\/92,
@@ -67,6 +101,7 @@ html[data-mode="dark"] .bg-\[\#F0EDE5\]\/80 {
   color: #FFFFFF !important;
 }
 
+/* Elevated White / Alabaster Cards -> Sleek Obsidian Black (#101515) */
 html[data-mode="dark"] .bg-white,
 html[data-mode="dark"] .bg-white\/95,
 html[data-mode="dark"] .bg-white\/90,
@@ -76,6 +111,7 @@ html[data-mode="dark"] .bg-\[\#FAF8F3\] {
   background-color: #101515 !important;
 }
 
+/* Secondary Pill Trays & Recessed Chips -> Dark Charcoal (#171F1E) */
 html[data-mode="dark"] .bg-\[\#E3DED2\],
 html[data-mode="dark"] .bg-\[\#E5E1D6\],
 html[data-mode="dark"] .bg-slate-50,
@@ -90,12 +126,14 @@ html[data-mode="dark"] .bg-gray-100 {
   background-color: #171F1E !important;
 }
 
+/* Tinted Mint Chips -> Subtle #2AB5A0 Tint on Black */
 html[data-mode="dark"] .bg-\[\#DDF1EC\],
 html[data-mode="dark"] .bg-\[\#DDF2EE\],
 html[data-mode="dark"] .bg-\[\#D2EFE9\] {
   background-color: rgba(42, 181, 160, 0.16) !important;
 }
 
+/* Interactive Buttons, Links & Badges that used #F0EDE5 -> Charcoal Pill on Black */
 html[data-mode="dark"] button.bg-\[\#F0EDE5\],
 html[data-mode="dark"] a.bg-\[\#F0EDE5\],
 html[data-mode="dark"] span.bg-\[\#F0EDE5\] {
@@ -104,6 +142,7 @@ html[data-mode="dark"] span.bg-\[\#F0EDE5\] {
   border-color: #2A3B39 !important;
 }
 
+/* Active Segmented Tab Pills inside Pill Trays -> Vibrant #2AB5A0 */
 html[data-mode="dark"] .bg-\[\#E3DED2\]>button.bg-white,
 html[data-mode="dark"] .bg-\[\#E3DED2\]>a.bg-white,
 html[data-mode="dark"] .bg-\[\#085450\]>button.bg-\[\#F0EDE5\],
@@ -113,6 +152,7 @@ html[data-mode="dark"] .bg-\[\#003634\]>button.bg-\[\#F0EDE5\] {
   border-color: #2AB5A0 !important;
 }
 
+/* Primary Ink Remapping -> Crisp White on Black/Dark Surfaces */
 html[data-mode="dark"] .text-\[\#004643\],
 html[data-mode="dark"] .text-\[\#2F5451\],
 html[data-mode="dark"] .text-\[\#3B5E5B\],
@@ -124,6 +164,7 @@ html[data-mode="dark"] .text-gray-800 {
   color: #FFFFFF !important;
 }
 
+/* Secondary Muted Ink Remapping */
 html[data-mode="dark"] .text-\[\#4A6B68\],
 html[data-mode="dark"] .text-\[\#5B7A77\],
 html[data-mode="dark"] .text-\[\#9FB5B2\],
@@ -138,6 +179,7 @@ html[data-mode="dark"] .text-gray-400 {
   color: #A3B8B5 !important;
 }
 
+/* Hairline Borders -> Subtle Dark Charcoal Rim (#243231) */
 html[data-mode="dark"] .border-\[\#D8D3C6\],
 html[data-mode="dark"] .border-\[\#DCD7CA\],
 html[data-mode="dark"] .border-\[\#D4CFC2\],
@@ -224,6 +266,7 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   opacity: .55;
 }
 
+/* ==================== CLOUDBOARD DARK TEAL / BLACK ==================== */
 .cb-dark {
   color-scheme: dark;
   --page: 0 0 0;
@@ -274,6 +317,11 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   background: radial-gradient(900px 420px at 12% -10%, rgba(42, 181, 160, 0.22), transparent 60%), #000000;
 }
 
+/* ============================================================================
+   WARM CREAM & CARAMEL NEUMORPHISM / DARK GLASSMORPHISM (SCOPED: .mint-surface)
+   Palette: #FAF6F0 (Canvas) · #C48A5A (Warm Caramel Accent) · #E7D6C1 (Sand Well)
+   Buttons: Deep Espresso Dark (#1C0D06 -> #2E190E) with crisp #FAF6F0 text
+   ============================================================================ */
 .mint-surface,
 .mint-sidebar {
   --mint-canvas: #FAF6F0;
@@ -367,6 +415,7 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   color: #FFFFFF !important;
 }
 
+/* Scoped overrides for shared UI components inside .mint-surface (Finance, Payments, etc.) */
 .mint-surface .bg-card {
   background-color: var(--mint-card) !important;
   border-color: var(--mint-line) !important;
@@ -401,6 +450,7 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   background: #5B3E30 !important;
 }
 
+/* Remap legacy teal/beige utility classes inside .mint-surface (Leads & Sales, Proposals, Reports) */
 .mint-surface .bg-\[\#F0EDE5\],
 .mint-surface .bg-\[\#E3DED2\] {
   background-color: var(--mint-well-soft) !important;
@@ -435,6 +485,7 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   border-color: var(--mint-line) !important;
 }
 
+/* Remove all green/teal remnants globally inside .mint-surface */
 .mint-surface .bg-\[\#004643\],
 .mint-surface .bg-\[\#003835\],
 .mint-surface .bg-\[\#003330\],
@@ -496,6 +547,7 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   color: var(--mint-ink) !important;
 }
 
+/* ==================== DARK GLASSMORPHISM MODE (SCOPED TO .mint-surface & .mint-sidebar) ==================== */
 html[data-mode="dark"] .mint-surface,
 html[data-mode="dark"] .mint-sidebar {
   --mint-canvas: #120A06;
@@ -575,6 +627,7 @@ html[data-mode="dark"] .mint-btn-secondary:hover {
   border-color: #C48A5A !important;
 }
 
+/* ==================== SIGNATURE PASTEL PALETTE (KPI CARDS, BARS & PILLS) ==================== */
 :root {
   --pastel-honey: #EDD0A4;
   --pastel-sky: #A4C0EF;
@@ -655,6 +708,7 @@ html[data-mode="dark"] .mint-btn-secondary:hover {
   background-color: #EEA3BA !important;
 }
 
+/* Dark Glassmorphism adaptations for the 6 pastel surfaces */
 html[data-mode="dark"] .pastel-card-honey,
 html[data-mode="dark"] .pastel-card-sky,
 html[data-mode="dark"] .pastel-card-lavender,
@@ -733,7 +787,10 @@ html[data-mode="dark"] .pastel-pill-rose {
   border-color: rgba(238, 163, 186, 0.42);
 }
 
+/* ==================== OMNI FROSTED GLASS SYSTEM (SCOPED TO .omni-surface) ==================== */
+/* Used ONLY on: 1) Studio Owner Dashboard, 2) Production Dashboard, 3) Post-Production Editing Board */
 .omni-surface {
+  /* Override base UI tokens so <Card>, <Button>, <Tabs>, <Chip>, <Stat> inherit Omni Glass automatically */
   --page: 233 230 242;
   --card: 255 255 255;
   --field: 244 241 252;
@@ -774,6 +831,7 @@ html[data-mode="dark"] .pastel-pill-rose {
   letter-spacing: -0.01em;
 }
 
+/* Medium-Dark Rich Omni Category Pills & Tinted Glass Cards */
 .omni-tag-amber {
   background: linear-gradient(135deg, #F8D9AE 0%, #F3C78B 100%) !important;
   color: #6B3004 !important;
@@ -822,11 +880,13 @@ html[data-mode="dark"] .pastel-pill-rose {
   color: #111318;
 }
 
+/* Omni Typography Scale & Geometric Sans Numerals (matches reference images) */
 .omni-surface h1 {
   font-size: clamp(1.85rem, 2.5vw, 2.35rem) !important;
   font-weight: 500 !important;
   letter-spacing: -0.03em !important;
-  line-height: 1.14 !important;
+  line-height: 1.3 !important;
+  padding-bottom: 0.1em;
 }
 
 .omni-surface h2 {
@@ -975,6 +1035,7 @@ html[data-mode="dark"] .pastel-pill-rose {
   border-color: rgba(141, 31, 228, 0.32) !important;
 }
 
+/* Harmonize ALL nested mint/legacy buttons & cards inside .omni-surface to exact Omni pill & glass style */
 .omni-surface .mint-btn-primary {
   background: var(--omni-btn-bg, #111318) !important;
   color: #FFFFFF !important;
@@ -1023,6 +1084,7 @@ html[data-mode="dark"] .pastel-pill-rose {
   color: var(--omni-ink) !important;
 }
 
+/* Harmonize all legacy brown/cream utility classes inside .omni-surface (Project Management, Production, Leads, Post) */
 .omni-surface [class*="bg-[#FAF6F0]"] {
   background-color: rgba(255, 255, 255, 0.56) !important;
   backdrop-filter: blur(14px);
@@ -1093,6 +1155,7 @@ html[data-mode="dark"] .pastel-pill-rose {
       transparent 6px);
 }
 
+/* Override mint-surface inputs inside omni-surface so inputs look crisp white frosted */
 .omni-surface input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
 .omni-surface select,
 .omni-surface textarea {
@@ -1111,6 +1174,7 @@ html[data-mode="dark"] .pastel-pill-rose {
   outline-offset: 2px;
 }
 
+/* Omni Dark Mode Adaptation (preserves dark mode toggle accessibility) */
 html[data-mode="dark"] .omni-surface {
   --page: 14 16 23;
   --card: 24 28 40;
@@ -1163,6 +1227,8 @@ html[data-mode="dark"] .omni-surface textarea {
   color: #F5F6FA !important;
 }
 
+/* ==================== 4 FULL-APP COLOR THEMES (PRIMARY: BODY/BG · SECONDARY: BUTTONS & ACCENTS) ==================== */
+/* Theme 1: Omni Violet (default) */
 html[data-omni-theme="violet"] {
   --omni-btn-bg: #111318;
   --omni-btn-hover: #232736;
@@ -1175,6 +1241,7 @@ html[data-omni-theme="violet"] body {
   background-color: #E9E6F2;
 }
 
+/* Theme 2: Royal Emerald */
 html[data-omni-theme="emerald"] {
   --omni-btn-bg: #047857;
   --omni-btn-hover: #065F46;
@@ -1204,6 +1271,7 @@ html[data-omni-theme="emerald"] .omni-surface {
     radial-gradient(700px 460px at 84% 88%, rgba(52, 211, 153, 0.24), transparent 64%) !important;
 }
 
+/* Theme 3: Ocean Sapphire */
 html[data-omni-theme="ocean"] {
   --omni-btn-bg: #1D4ED8;
   --omni-btn-hover: #1E40AF;
@@ -1233,6 +1301,7 @@ html[data-omni-theme="ocean"] .omni-surface {
     radial-gradient(700px 460px at 84% 88%, rgba(56, 189, 248, 0.24), transparent 64%) !important;
 }
 
+/* Theme 4: Warm Sunset */
 html[data-omni-theme="sunset"] {
   --omni-btn-bg: #BE123C;
   --omni-btn-hover: #9F1239;
@@ -1262,39 +1331,10 @@ html[data-omni-theme="sunset"] .omni-surface {
     radial-gradient(700px 460px at 84% 88%, rgba(251, 146, 60, 0.24), transparent 64%) !important;
 }
 
-html[data-omni-theme="heritage"] {
-  --omni-btn-bg: #590907;
-  --omni-btn-hover: #73120F;
-  --omni-accent-soft: #E8D2B5;
-  --omni-accent-mid: #E8D2B5;
-  --omni-accent-ink: #590907;
-  --omni-accent-strong: #590907;
-}
-html[data-omni-theme="heritage"] body {
-  background-color: #EFE5D7;
-}
-html[data-omni-theme="heritage"] .omni-surface {
-  --page: 239 229 215;
-  --field: 247 241 232;
-  --line: 205 198 184;
-  --brand: 89 9 7;
-  --brand-soft: 232 210 181;
-  --omni-canvas: #EFE5D7;
-  --omni-well: rgba(232, 210, 181, 0.45);
-  --omni-col: rgba(165, 167, 152, 0.28);
-  --omni-violet: #590907;
-  background-color: #EFE5D7 !important;
-  background-image:
-    radial-gradient(860px 500px at 42% 0%, rgba(232, 210, 181, 0.65), transparent 66%),
-    radial-gradient(700px 460px at 96% 14%, rgba(165, 167, 152, 0.42), transparent 62%),
-    radial-gradient(740px 500px at 4% 48%, rgba(165, 167, 152, 0.36), transparent 64%),
-    radial-gradient(680px 460px at 84% 88%, rgba(89, 9, 7, 0.12), transparent 64%) !important;
-}
-
+/* Harmonize all hardcoded violet chips, icons, badges & buttons across emerald / ocean / sunset themes */
 html[data-omni-theme="emerald"] .omni-tag-violet,
 html[data-omni-theme="ocean"] .omni-tag-violet,
-html[data-omni-theme="sunset"] .omni-tag-violet,
-html[data-omni-theme="heritage"] .omni-tag-violet {
+html[data-omni-theme="sunset"] .omni-tag-violet {
   background: var(--omni-accent-soft) !important;
   color: var(--omni-accent-ink) !important;
   border-color: transparent !important;
@@ -1314,12 +1354,7 @@ html[data-omni-theme="sunset"] .omni-surface [class*="bg-[#EFE7FA]"],
 html[data-omni-theme="sunset"] .omni-surface [class*="bg-[#DFC8FB]"],
 html[data-omni-theme="sunset"] .omni-surface [class*="bg-[#EDE9FE]"],
 html[data-omni-theme="sunset"] .omni-surface [class*="bg-violet-50"],
-html[data-omni-theme="sunset"] .omni-surface [class*="bg-violet-100"],
-html[data-omni-theme="heritage"] .omni-surface [class*="bg-[#EFE7FA]"],
-html[data-omni-theme="heritage"] .omni-surface [class*="bg-[#DFC8FB]"],
-html[data-omni-theme="heritage"] .omni-surface [class*="bg-[#EDE9FE]"],
-html[data-omni-theme="heritage"] .omni-surface [class*="bg-violet-50"],
-html[data-omni-theme="heritage"] .omni-surface [class*="bg-violet-100"] {
+html[data-omni-theme="sunset"] .omni-surface [class*="bg-violet-100"] {
   background-color: var(--omni-accent-soft) !important;
 }
 
@@ -1343,14 +1378,7 @@ html[data-omni-theme="sunset"] .omni-surface [class*="text-[#8D1FE4]"],
 html[data-omni-theme="sunset"] .omni-surface [class*="text-[#42158A]"],
 html[data-omni-theme="sunset"] .omni-surface [class*="text-[#5B21B6]"],
 html[data-omni-theme="sunset"] .omni-surface [class*="text-violet-600"],
-html[data-omni-theme="sunset"] .omni-surface [class*="text-violet-700"],
-html[data-omni-theme="heritage"] .omni-surface [class*="text-[#7C3AED]"],
-html[data-omni-theme="heritage"] .omni-surface [class*="text-[#6D28D9]"],
-html[data-omni-theme="heritage"] .omni-surface [class*="text-[#8D1FE4]"],
-html[data-omni-theme="heritage"] .omni-surface [class*="text-[#42158A]"],
-html[data-omni-theme="heritage"] .omni-surface [class*="text-[#5B21B6]"],
-html[data-omni-theme="heritage"] .omni-surface [class*="text-violet-600"],
-html[data-omni-theme="heritage"] .omni-surface [class*="text-violet-700"] {
+html[data-omni-theme="sunset"] .omni-surface [class*="text-violet-700"] {
   color: var(--omni-accent-ink) !important;
 }
 
@@ -1362,14 +1390,12 @@ html[data-omni-theme="ocean"] .omni-surface [class*="bg-[#1C0D06]"],
 html[data-omni-theme="ocean"] .omni-surface [class*="bg-[#6B4A3A]"],
 html[data-omni-theme="sunset"] .omni-surface [class*="bg-violet-600"],
 html[data-omni-theme="sunset"] .omni-surface [class*="bg-[#1C0D06]"],
-html[data-omni-theme="sunset"] .omni-surface [class*="bg-[#6B4A3A]"],
-html[data-omni-theme="heritage"] .omni-surface [class*="bg-violet-600"],
-html[data-omni-theme="heritage"] .omni-surface [class*="bg-[#1C0D06]"],
-html[data-omni-theme="heritage"] .omni-surface [class*="bg-[#6B4A3A]"] {
+html[data-omni-theme="sunset"] .omni-surface [class*="bg-[#6B4A3A]"] {
   background-color: var(--omni-btn-bg) !important;
   color: #FFFFFF !important;
 }
 
+/* Dark mode keeps selected secondary button accent */
 html[data-mode="dark"][data-omni-theme="emerald"] .omni-btn-dark,
 html[data-mode="dark"][data-omni-theme="emerald"] .omni-surface .mint-btn-primary {
   background: #10B981 !important;
@@ -1387,10 +1413,4 @@ html[data-mode="dark"][data-omni-theme="sunset"] .omni-surface .mint-btn-primary
   background: #F43F5E !important;
   color: #FFFFFF !important;
   border-color: #F43F5E !important;
-}
-html[data-mode="dark"][data-omni-theme="heritage"] .omni-btn-dark,
-html[data-mode="dark"][data-omni-theme="heritage"] .omni-surface .mint-btn-primary {
-  background: #8F1A17 !important;
-  color: #FAF6F0 !important;
-  border-color: #8F1A17 !important;
 }

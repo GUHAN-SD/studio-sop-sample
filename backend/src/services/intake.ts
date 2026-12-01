@@ -1,3 +1,4 @@
+// Where new leads come from besides typing them in: public inquiry pages and Google Sheet sync.
 import { z } from "zod";
 import type { InquiryPage, SheetSource } from "../domain/types.js";
 import { badRequest, notFound } from "../lib/errors.js";
@@ -8,6 +9,7 @@ import { nowIso } from "../lib/clock.js";
 import { feature, notify, ownerOnly, office, type Ctx } from "./ctx.js";
 import { createLead, importLeads } from "./sales.js";
 
+// ---------- public inquiry page (/i/[brand]/[page]) ----------
 export async function inquiryView(c: Ctx, pageId: string) {
   const pg = await c.docs.get<InquiryPage>("inquiryPages", pageId);
   if (!pg || !pg.published) throw notFound("This page is not available");
@@ -18,12 +20,13 @@ export async function inquiryView(c: Ctx, pageId: string) {
 const Submit = z.object({
   name: z.string().trim().min(2, "Please enter your name").max(120), phone: zPhone, email: z.string().trim().email().or(z.literal("")).optional(),
   date: zDate.optional(), venue: z.string().trim().max(200).optional(), message: z.string().trim().max(1000).optional(),
-  website: z.string().max(0).optional(),
+  website: z.string().max(0).optional(), // honeypot: real people leave it empty
 });
 export async function inquirySubmit(c: Ctx, pageId: string, raw: unknown) {
   const pg = await c.docs.get<InquiryPage>("inquiryPages", pageId);
   if (!pg || !pg.published) throw notFound("This page is not available");
   const x = parse(Submit, raw);
+  // an existing lead with the same phone just gets a note instead of a duplicate
   let lead;
   try {
     lead = await createLead(c, { name: x.name, phone: x.phone, email: x.email, occasion: pg.eventType, source: `Inquiry page: ${pg.title}`, notes: x.message, events: [{ name: pg.eventType, date: x.date, venue: x.venue }] });
@@ -36,6 +39,7 @@ export async function inquirySubmit(c: Ctx, pageId: string, raw: unknown) {
   return { ok: true, thankYou: pg.thankYou, leadId: lead.id };
 }
 
+// ---------- Google Sheet sync ----------
 const FIELDS = [
   "full_name",
   "phone_number",
@@ -62,7 +66,7 @@ const FIELDS = [
 export const SheetInput = z.object({
   name: z.string().trim().min(1).max(80),
   url: z.string().trim().max(500).refine((u) => /^https:\/\/docs\.google\.com\/spreadsheets\/d\/[\w-]+/.test(u), "Paste the Google Sheet link"),
-  sheetTab: z.string().trim().max(80).optional(),
+  sheetTab: z.string().trim().max(80).optional(), // "" / "All Tabs" = read every tab
   mapping: z.record(z.string().max(80)).refine(
     (m) => (!!m.full_name || !!m.name) && (!!m.phone_number || !!m.phone),
     "Map at least the Customer Name (full_name) and Phone (phone_number) columns"
@@ -87,6 +91,7 @@ export const csvUrl = (url: string) => {
   return `https://docs.google.com/spreadsheets/d/${m[1]}/export?format=csv${gid ? `&gid=${gid}` : ""}`;
 };
 
+/** Small RFC-4180 CSV parser (quotes, commas and line breaks inside quotes). */
 export function parseCsv(text: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [], cell = "", q = false;
@@ -102,6 +107,7 @@ export function parseCsv(text: string): string[][] {
   return rows.filter((r) => r.some((x) => x.trim() !== ""));
 }
 
+/** Turn CSV rows into leads using the column mapping (mapping[field] = header text). */
 export function csvToLeads(csv: string[][], mapping: Record<string, string>) {
   const [head, ...body] = csv;
   if (!head) return [];
@@ -115,7 +121,7 @@ export function csvToLeads(csv: string[][], mapping: Record<string, string>) {
   const get = (r: string[], f: (typeof FIELDS)[number]) => (col[f] >= 0 ? r[col[f]]?.trim() : undefined);
   return body.map((r) => {
     let date = get(r, "event_date") ?? get(r, "date");
-    const dm = date?.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+    const dm = date?.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/); // dd/mm/yyyy
     if (dm) date = `${dm[3]}-${dm[2].padStart(2, "0")}-${dm[1].padStart(2, "0")}`;
     const name = (col.full_name >= 0 ? r[col.full_name]?.trim() : undefined) || (col.name >= 0 ? r[col.name]?.trim() : undefined);
     const phone = (col.phone_number >= 0 ? r[col.phone_number]?.trim() : undefined) || (col.phone >= 0 ? r[col.phone]?.trim() : undefined);
@@ -142,10 +148,11 @@ const PRIVATE = "The sheet is private. Share it as “Anyone with the link can v
 const sheetId = (url: string) => url.match(/spreadsheets\/d\/([\w-]+)/)?.[1];
 const csvFor = (id: string, gid?: string) => `https://docs.google.com/spreadsheets/d/${id}/export?format=csv${gid ? `&gid=${gid}` : ""}`;
 
+/** The tab names + gids of a link-shared sheet (read from its htmlview page). Empty = could not tell, caller falls back to the one tab in the link. */
 export function parseTabs(html: string): { name: string; gid: string }[] {
   const out: { name: string; gid: string }[] = [];
   for (const m of html.matchAll(/\{name:\s*"((?:[^"\\]|\\.)*)"[^}]*?gid:\s*"(\d+)"/g)) {
-    let name = m[1]; try { name = JSON.parse(`"${m[1]}"`); } catch { }
+    let name = m[1]; try { name = JSON.parse(`"${m[1]}"`); } catch { /* keep raw */ }
     if (!out.some((t) => t.gid === m[2])) out.push({ name, gid: m[2] });
   }
   return out;
@@ -166,6 +173,7 @@ export async function syncSheet(c: Ctx, id: string, fetcher: typeof fetch = fetc
   const total = { added: 0, duplicates: 0, invalid: 0, enquiries: 0, errors: [] as string[], tabs: [] as { tab: string; added: number; duplicates: number }[], skipped: [] as string[] };
   try {
     const sid = sheetId(s.url); if (!sid) throw new Error("Not a Google Sheet link");
+    // 1) which tabs? (spec 3.2: all tabs are read, new tabs picked up automatically; the tab name is saved on the lead)
     let tabs: { name: string; gid?: string }[] = [];
     try { tabs = parseTabs(await getText(fetcher, `https://docs.google.com/spreadsheets/d/${sid}/htmlview`)); } catch (e) { if (e instanceof Error && e.message === PRIVATE) throw e; }
     const only = s.sheetTab && !/^all tabs$/i.test(s.sheetTab) ? s.sheetTab.trim().toLowerCase() : "";
@@ -173,13 +181,14 @@ export async function syncSheet(c: Ctx, id: string, fetcher: typeof fetch = fetc
       tabs = tabs.filter((t) => t.name.trim().toLowerCase() === only);
       if (!tabs.length) throw new Error(`Tab "${s.sheetTab}" was not found in this sheet`);
     }
-    if (!tabs.length) tabs = [{ name: s.sheetTab && !/^all tabs$/i.test(s.sheetTab) ? s.sheetTab : "Sheet1", gid: s.url.match(/[#&?]gid=(\d+)/)?.[1] }];
+    if (!tabs.length) tabs = [{ name: s.sheetTab && !/^all tabs$/i.test(s.sheetTab) ? s.sheetTab : "Sheet1", gid: s.url.match(/[#&?]gid=(\d+)/)?.[1] }]; // could not list tabs: just the one in the link
+    // 2) read each tab
     for (const t of tabs) {
       const text = await getText(fetcher, csvFor(sid, t.gid));
       if (/^\s*<(!doctype|html)/i.test(text)) throw new Error(PRIVATE);
       let rows;
       try { rows = csvToLeads(parseCsv(text), s.mapping); } catch (e) {
-        if (tabs.length > 1) { total.skipped.push(`${t.name}: ${e instanceof Error ? e.message : "unreadable"}`); continue; }
+        if (tabs.length > 1) { total.skipped.push(`${t.name}: ${e instanceof Error ? e.message : "unreadable"}`); continue; } // a notes/summary tab without the lead columns
         throw e;
       }
       const r = await importLeads(c, rows.map((x) => ({ ...x, sheetTab: t.name })), `Sheet: ${s.name}`);
@@ -189,13 +198,14 @@ export async function syncSheet(c: Ctx, id: string, fetcher: typeof fetch = fetc
     }
     if (!total.tabs.length) throw new Error(`No tab has the mapped columns. ${total.skipped.join("; ")}`);
   } catch (e) {
-    await detached(() => c.docs.patch<SheetSource>("sheetSources", id, { status: "error", lastSync: nowIso() }));
+    await detached(() => c.docs.patch<SheetSource>("sheetSources", id, { status: "error", lastSync: nowIso() })); // survives the rollback of this request
     throw badRequest(e instanceof Error ? e.message : "Sync failed");
   }
   await c.docs.patch<SheetSource>("sheetSources", id, { status: "ok", lastSync: nowIso(), leadsImported: s.leadsImported + total.added });
   return total;
 }
 
+/** Manual CSV paste/upload from the Leads page. */
 export async function importCsv(c: Ctx, raw: unknown) {
   office(c);
   const x = parse(z.object({ csv: z.string().min(5).max(5_000_000), mapping: z.record(z.string().max(80)).optional() }), raw);

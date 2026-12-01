@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   CalendarDays,
+  CalendarCheck,
   BellRing,
   HardDriveUpload,
   Bell,
@@ -47,6 +48,7 @@ const AVATAR_TONES = [
   "from-[#D19B6E] to-[#6B4A3A]",
 ];
 
+/** 5-petal Studio Emblem in Warm Cream + Caramel (#FAF6F0 · #C48A5A · #E7D6C1) */
 export function StudioFolderGlyph({ dark = false }: { dark?: boolean }) {
   return (
     <div
@@ -66,6 +68,7 @@ export function StudioFolderGlyph({ dark = false }: { dark?: boolean }) {
   );
 }
 
+/** Overlapping Member Avatars + Warm Sand "+N" Badge */
 export function ProductionAvatarCluster({
   names,
   extra = 0,
@@ -108,6 +111,7 @@ export function ProductionAvatarCluster({
   );
 }
 
+/** Omni Frosted Glass Production Summary Card */
 export function ProductionSculptedFolderCard({
   title,
   metric,
@@ -203,6 +207,7 @@ export function ProductionSculptedFolderCard({
   );
 }
 
+/** Omni Frosted Preview Document Card + Jet-Black Floating Pill */
 export function ProductionPreviewDocCard({
   badgeLetter = "W",
   badgeBg = "omni-gradient-bar",
@@ -304,6 +309,7 @@ export function ProductionPreviewDocCard({
   );
 }
 
+/** Dark Espresso Showcase Banner Card with Warm Cream Preview Sheets */
 export function ProductionShowcaseBanner({
   miniLeftLabel,
   miniLeftValue,
@@ -387,13 +393,17 @@ export function ProductionShowcaseBanner({
   );
 }
 
+/** Exact Dashboard-Matching 2-Row Flush Top Chrome (Row 1: Storage Bar + Bell + Upgrade + [M], Row 2: Breadcrumb + Actions) */
 export function CloudboardProductionHeader({
   title,
+  subtitle,
   breadcrumbLabel,
   breadcrumbCount,
+  icon,
   backHref,
   backLabel,
   actions,
+  hideStorage = false,
 }: {
   title: string;
   subtitle?: string;
@@ -403,12 +413,14 @@ export function CloudboardProductionHeader({
   backHref?: string;
   backLabel?: string;
   actions?: React.ReactNode;
+  hideStorage?: boolean;
 }) {
   const s = useStore();
   const me = s.members.find((m) => m.id === s.session.memberId) ?? s.members[0];
   const firstName = me?.name?.split(" ")[0] ?? "there";
   const isLeadManager = s.session.role === "staff";
 
+  // Live Photo & Drive Storage bar (exact match to Dashboard)
   const defaultLimitBytes = 15 * 1024 * 1024 * 1024;
   const [r2Usage, setR2Usage] = React.useState<{
     usedBytes: number;
@@ -441,8 +453,68 @@ export function CloudboardProductionHeader({
     .flatMap((p) => p.events.filter((e) => !e.cancelled));
   const todaysShoots = activeEvents.filter((e) => e.date === TODAY).length;
 
+  if (hideStorage) {
+    return (
+      <div>
+        {/* Single Clean Top Page Title & Utility Bar (matches Project Management) */}
+        <div className="flex flex-col gap-3.5 border-b border-[var(--omni-line)] bg-white/40 px-5 py-4 backdrop-blur-xl sm:px-8 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex min-w-0 items-center gap-3">
+            {backHref && (
+              <Link
+                href={backHref}
+                className="omni-pill inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-white px-3.5 text-xs font-semibold text-[var(--omni-ink)] shadow-[0_2px_8px_rgba(15,23,42,0.05)] transition hover:border-slate-300"
+              >
+                <ArrowLeft size={14} />
+                {backLabel ? <span>{backLabel}</span> : null}
+              </Link>
+            )}
+            <div className="min-w-0">
+              <h1 className="truncate font-semibold tracking-tight text-[var(--omni-ink)]">
+                {title}
+              </h1>
+              <p className="mt-0.5 truncate text-[13px] font-medium text-[var(--omni-muted)]">
+                {subtitle
+                  ? subtitle
+                  : title === "Scheduler"
+                  ? "Tamil calendar, muhurtham dates, crew availability & shoot bookings"
+                  : "Production · Studio workflow & file management"}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 lg:justify-end">
+            {actions}
+
+            <ThemeModeToggle variant="pill" />
+
+            <button
+              type="button"
+              onClick={() =>
+                window.dispatchEvent(new Event("studio_crm_open_notifications"))
+              }
+              title="Notifications"
+              className="omni-pill relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--omni-muted)] transition hover:text-[var(--omni-ink)]"
+            >
+              <Bell size={16} />
+              {s.notifications.some((n) => !n.read) && (
+                <span className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-[#E11D48]" />
+              )}
+            </button>
+
+            <OmniProfilePill
+              name={me?.name || "Studio Owner"}
+              roleLabel={me?.roleLabel || (isLeadManager ? "Lead Manager" : "Studio Owner")}
+              isLeadManager={isLeadManager}
+            />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div>
+      {/* ==================== 1. OMNI TOP STORAGE & PROFILE BAR ==================== */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--omni-line)] px-5 py-4 sm:px-8">
         <div className="flex min-w-[260px] flex-1 items-center gap-3.5 sm:max-w-md">
           <div className="omni-pill flex h-11 w-11 shrink-0 items-center justify-center rounded-full">
@@ -472,6 +544,7 @@ export function CloudboardProductionHeader({
           </div>
         </div>
 
+        {/* Right: Greeting + Bell + Mode + Jet-Black Upgrade + Profile */}
         <div className="flex items-center gap-2.5">
           <span className="omni-pill hidden rounded-full px-3.5 py-1.5 text-xs font-medium text-[var(--omni-muted)] xl:inline-flex">
             Vanakkam, <b className="ml-1 font-semibold text-[var(--omni-ink)]">{firstName}</b> ·{" "}
@@ -512,41 +585,70 @@ export function CloudboardProductionHeader({
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--omni-line)] px-5 py-3 sm:px-8">
-        <div className="flex flex-wrap items-center gap-2.5 text-[13px] text-[var(--omni-muted)]">
-          <OmniPrismMark size={19} className="shrink-0" />
+      {/* ==================== 2. PROFESSIONAL PAGE TITLE, STATS & ACTION BAR ==================== */}
+      <div className="flex flex-col gap-3.5 border-b border-[var(--omni-line)] bg-white/45 px-5 py-4 backdrop-blur-xl sm:px-8 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-wrap items-center gap-3.5">
           {backHref && (
             <Link
               href={backHref}
-              className="omni-pill inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-xs font-semibold text-[var(--omni-ink)] transition hover:border-[#8D1FE4]/40"
+              className="omni-pill inline-flex h-9 items-center gap-1.5 rounded-full bg-white px-3.5 text-xs font-semibold text-[var(--omni-ink)] shadow-[0_2px_8px_rgba(15,23,42,0.04)] transition hover:border-slate-300"
             >
-              <ArrowLeft size={12} />
+              <ArrowLeft size={14} />
               {backLabel ? <span>{backLabel}</span> : null}
             </Link>
           )}
-          <Link href="/calendar" className="hover:text-[#8D1FE4]">
-            Production
-          </Link>
-          <span className="text-[var(--omni-subtle)]">/</span>
-          <span className="inline-flex items-center gap-1 font-semibold text-[var(--omni-ink)]">
-            <span>{breadcrumbLabel || title}</span>
-            <ChevronDown size={13} className="text-[var(--omni-muted)]" />
-          </span>
-          {breadcrumbCount !== undefined && (
-            <span className="rounded-full bg-[#EFE7FA] px-2.5 py-0.5 font-mono text-[11px] font-bold text-[#7C3AED] tabular">
-              {breadcrumbCount}
+          <div className="flex items-center gap-3">
+            <span
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/80 shadow-[0_4px_14px_-4px_rgba(15,23,42,0.12)]"
+              style={{
+                backgroundColor: "var(--omni-accent-soft, #EFE7FA)",
+                color: "var(--omni-accent-strong, #6D28D9)",
+              }}
+            >
+              {icon ?? <OmniPrismMark size={19} />}
             </span>
-          )}
-          <span className="hidden text-[var(--omni-subtle)] sm:inline">/</span>
-          <span className="hidden items-center gap-1.5 text-xs font-medium text-[var(--omni-muted)] sm:inline-flex">
-            <span>Today&apos;s shoots</span>
-            <b className="rounded-full bg-[#E3F7ED] px-2 py-0.5 font-mono text-[11px] font-bold text-[#0F766E] tabular">
-              {todaysShoots}
-            </b>
-          </span>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="truncate text-[22px] font-bold leading-tight tracking-tight text-[var(--omni-ink)]">
+                  {title}
+                </h1>
+                {breadcrumbCount !== undefined && (
+                  <span className="inline-flex h-7 items-center gap-1.5 rounded-full border border-slate-200/90 bg-white px-3 text-[11.5px] font-semibold text-slate-600 shadow-[0_1px_4px_rgba(15,23,42,0.04)]">
+                    <span>{title === "Scheduler" ? "Scheduled" : "Total"}:</span>
+                    <b
+                      className="rounded-full px-1.5 py-0.5 font-mono text-[11px] font-bold tabular"
+                      style={{
+                        backgroundColor: "var(--omni-accent-soft, #EFE7FA)",
+                        color: "var(--omni-accent-ink, #5B21B6)",
+                      }}
+                    >
+                      {breadcrumbCount}
+                    </b>
+                  </span>
+                )}
+                <span className="inline-flex h-7 items-center gap-1.5 rounded-full border border-slate-200/90 bg-white px-3 text-[11.5px] font-semibold text-slate-600 shadow-[0_1px_4px_rgba(15,23,42,0.04)]">
+                  <span>Today&apos;s shoots:</span>
+                  <b className="rounded-full bg-[#E3F7ED] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#0F766E] tabular">
+                    {todaysShoots}
+                  </b>
+                </span>
+              </div>
+              {subtitle ? (
+                <p className="mt-0.5 truncate text-[12.5px] font-medium text-[var(--omni-muted)]">
+                  {subtitle}
+                </p>
+              ) : (
+                <p className="mt-0.5 truncate text-[12.5px] font-medium text-[var(--omni-muted)]">
+                  {title === "Scheduler"
+                    ? "Tamil calendar, muhurtham dates, crew availability & shoot bookings"
+                    : "Production · Studio workflow & file management"}
+                </p>
+              )}
+            </div>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 lg:justify-end">
           {actions}
         </div>
       </div>
@@ -554,6 +656,7 @@ export function CloudboardProductionHeader({
   );
 }
 
+/** Omni Pill Tray Navigation for Production Sub-Sections */
 export function ProductionNav() {
   const s = useStore();
   const pathname = usePathname();
@@ -569,14 +672,15 @@ export function ProductionNav() {
       h.status === "received" ||
       h.status === "verified"
   ).length;
+  const openTasksCount = s.tasks.filter((t) => t.status !== "done").length;
 
   const tabs = [
     {
-      id: "calendar",
-      href: "/calendar",
-      label: "Shoot calendar",
-      count: upcomingShootsCount,
-      icon: CalendarDays,
+      id: "task-manager",
+      href: "/task-manager",
+      label: "Task manager",
+      count: openTasksCount,
+      icon: CalendarCheck,
     },
     {
       id: "handover",

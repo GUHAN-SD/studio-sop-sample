@@ -1,3 +1,4 @@
+// Projects, shoots and team assignment (calendar rules: no double-booking, leave blocks, same-date multi-shoot).
 import { z } from "zod";
 import type { CalendarBlock, CrewSlot, FinalDue, Member, Project, ProjectEvent, ProjectStage, Task } from "../domain/types.js";
 import { availability, completionBlockers, finalDueDate, memberDay, paymentDue, projectMoney } from "../domain/rules.js";
@@ -13,6 +14,7 @@ import { cancelOneShoot, cancelProjectShoots, syncProject } from "./wasync.js";
 import { rupee } from "../lib/dates.js";
 import type { Payment, Handover, Expense, Proposal } from "../domain/types.js";
 
+// ---------- read ----------
 export async function listProjects(c: Ctx, f: { state?: string; q?: string } = {}) {
   let ps = await c.docs.list<Project>("projects");
   if (f.state) ps = ps.filter((p) => p.state === f.state);
@@ -35,6 +37,7 @@ export async function projectDetail(c: Ctx, id: string) {
   };
 }
 
+// ---------- project fields ----------
 const Patch = z.object({
   clientName: z.string().trim().min(1).max(120).optional(),
   clientPhone: z.string().trim().min(10).max(20).optional(),
@@ -58,10 +61,11 @@ export async function updateProject(c: Ctx, id: string, raw: unknown) {
     if (x.physical) pr.physical = x.physical.map((e) => ({ id: e.id ?? uid("ph"), item: e.item, status: e.status }));
     if (x.steps) for (const s of x.steps) { const st = pr.steps.find((y) => y.id === s.id); if (st) { st.done = s.done; if (s.date) st.date = s.date; } }
   });
-  if (x.clientName || x.clientPhone) await syncProject(c, p, false);
+  if (x.clientName || x.clientPhone) await syncProject(c, p, false); // reminders show the client name
   return p;
 }
 
+/** Extra work agreed after booking (album upgrade, extra hours). Adds to the project total; delta may be negative (discount). */
 export async function addChange(c: Ctx, id: string, raw: unknown) {
   const x = parse(z.object({ desc: z.string().trim().min(2).max(200), delta: z.number().int().min(-10_000_000).max(10_000_000), date: zDate.optional() }), raw);
   const p = await getProject(c, id);
@@ -79,7 +83,7 @@ export async function setStage(c: Ctx, id: string, stage: ProjectStage) {
   if (stage === "closed") throw badRequest("Use Move to Completed to close a project");
   const next = await patchProject(c, id, (x) => { x.stage = stage; });
   if (stage === "cancelled") await cancelProjectShoots(c, p);
-  else if (p.stage === "cancelled") await syncProject(c, next, false);
+  else if (p.stage === "cancelled") await syncProject(c, next, false); // un-cancel: bring reminders back
   await log(c, "Projects", "Updated", `${p.clientName} stage → ${stage}`, `/projects/${id}`);
   return next;
 }
@@ -90,18 +94,19 @@ export async function setFinalDue(c: Ctx, id: string, f: FinalDue) {
   return p;
 }
 
+/** Returns the project, or throws with every reason it is not finished yet. */
 export async function moveToCompleted(c: Ctx, id: string) {
   const p = await getProject(c, id);
   const why = completionBlockers(await snapshot(c), p);
   if (why.length) throw badRequest(why.join(" · "));
-  const next = await patchProject(c, id, (x) => { x.state = "completed"; x.completedAt = nowIso(); x.stage = "closed"; x.plLocked = true; });
+  const next = await patchProject(c, id, (x) => { x.state = "completed"; x.completedAt = nowIso(); x.stage = "closed"; x.plLocked = true; }); // Ch 13.3: P&L locked
   await log(c, "Projects", "Updated", `${p.clientName} moved to Completed`, "/projects?tab=completed");
   return next;
 }
 export async function archiveProject(c: Ctx, id: string) {
   const p = await getProject(c, id);
   const next = await patchProject(c, id, (x) => { x.state = "archived"; });
-  await cancelProjectShoots(c, p);
+  await cancelProjectShoots(c, p); // archived projects send no reminders
   await log(c, "Projects", "Updated", `Archived ${p.clientName}`, "/projects?tab=archive");
   return next;
 }
@@ -113,6 +118,7 @@ export async function restoreProject(c: Ctx, id: string) {
   await log(c, "Projects", "Updated", `Restored ${p.clientName} from Archive`, "/projects");
   return next;
 }
+/** Permanent delete: the project and everything that hangs off it. */
 export async function deleteProject(c: Ctx, id: string) {
   const p = await c.docs.get<Project>("projects", id);
   if (!p) return;
@@ -129,6 +135,7 @@ export async function deleteProject(c: Ctx, id: string) {
   await log(c, "Projects", "Deleted", `Deleted ${p.clientName || p.number} and all its shoots, payments and tasks`, "/projects");
 }
 
+// ---------- shoots ----------
 const SlotIn = z.object({ id: zId.optional(), roleId: zId, memberId: zId.optional(), status: z.enum(["empty", "tentative", "accepted", "declined"]).optional(), payout: z.number().min(0).max(1_000_000).optional(), advance: z.number().min(0).max(1_000_000).optional() });
 export const ShootInput = z.object({
   id: zId.optional(),
@@ -177,6 +184,7 @@ export async function saveShoot(c: Ctx, projectId: string, raw: unknown) {
       x.events = existing ? x.events.map((e) => (e.id === ev.id ? ev : e)) : [...x.events, ev];
       x.events.sort((a, b) => (a.date + (a.callTime ?? "")).localeCompare(b.date + (b.callTime ?? "")));
     });
+    // shoot moved to another day: editing tasks tied to it move with it
     if (existing && existing.date !== ev.date) for (const t of await c.docs.list<Task>("tasks")) if (t.eventId === ev.id && t.status === "upcoming") await c.docs.patch<Task>("tasks", t.id, { start: undefined });
     await syncProject(c, next, true);
     await log(c, "Calendar", existing ? "Updated" : "Created", `${existing ? "Updated" : "Added"} shoot ${ev.name} for ${p.clientName} on ${dShort(ev.date)}`, `/projects/${projectId}?tab=shoots`);
@@ -235,11 +243,12 @@ export async function assignSlot(c: Ctx, projectId: string, eventId: string, slo
       if (m?.payoutFull) sl.payout = m.payoutFull;
     });
     if (m) await log(c, "Projects", "Updated", `Assigned ${m.name} to ${ev.name} for ${p.clientName} (${dShort(ev.date)})`, `/projects/${projectId}?tab=shoots`);
-    await syncProject(c, next, true);
+    await syncProject(c, next, true); // new person gets the "you are assigned" WhatsApp; removed person's reminders are cancelled
     return next;
   });
 }
 
+/** Suggest a person for every empty slot: free first, then lightest month, never someone busy or on leave. */
 export async function autoAssign(c: Ctx, projectId: string, eventId: string): Promise<Record<string, string>> {
   const p = await getProject(c, projectId);
   const ev = p.events.find((e) => e.id === eventId);
@@ -263,6 +272,7 @@ export async function applyAssignments(c: Ctx, projectId: string, eventId: strin
   return await tx(async () => { let p = await getProject(c, projectId); for (const [slotId, memberId] of Object.entries(picks)) p = await assignSlot(c, projectId, eventId, slotId, memberId); return p; });
 }
 
+/** Who is free for this shoot, for the "pick a person" list. */
 export async function candidates(c: Ctx, projectId: string, eventId: string, roleId?: string) {
   const p = await getProject(c, projectId);
   const ev = p.events.find((e) => e.id === eventId);
@@ -272,6 +282,7 @@ export async function candidates(c: Ctx, projectId: string, eventId: string, rol
     .map((m) => ({ memberId: m.id, name: m.name, roleLabel: m.roleLabel, ...availability(snap, m.id, projectId, ev) }));
 }
 
+/** Crew accepts or declines the shoot they were given. Declining frees the slot and cancels their reminders. */
 export async function respondSlot(c: Ctx, projectId: string, eventId: string, slotId: string, accept: boolean) {
   const p = await getProject(c, projectId);
   const sl = p.events.find((e) => e.id === eventId)?.slots.find((s) => s.id === slotId);
@@ -291,6 +302,7 @@ export async function respondSlot(c: Ctx, projectId: string, eventId: string, sl
   return next;
 }
 
+/** Crew updates their shoot progress stage (Confirmed, Gear Ready, At Venue / Shooting, Shoot Completed). */
 export async function setSlotStage(
   c: Ctx,
   projectId: string,
@@ -333,6 +345,7 @@ export async function setSlotStage(
   return next;
 }
 
+// ---------- calendar ----------
 export async function calendar(c: Ctx, from: string, to: string, memberId?: string) {
   const snap = await snapshot(c);
   const shoots = snap.projects.filter((p) => p.state !== "archived" && p.stage !== "cancelled").flatMap((p) =>
@@ -341,6 +354,7 @@ export async function calendar(c: Ctx, from: string, to: string, memberId?: stri
   const blocks = snap.blocks.filter((b) => b.end >= from && b.start <= to && (!memberId || !b.memberId || b.memberId === memberId));
   return { shoots, blocks };
 }
+/** Day-by-day free/busy grid for the team page (max 62 days). */
 export async function teamGrid(c: Ctx, from: string, days: number) {
   const n = Math.min(Math.max(1, days), 62);
   const snap = await snapshot(c);
@@ -354,6 +368,7 @@ export async function saveBlock(c: Ctx, raw: unknown, id?: string) {
   if (b.end < b.start) throw badRequest("End date is before start date");
   if (b.memberId) {
     if (!await getMember(c, b.memberId)) throw badRequest("Unknown team member");
+    // a leave can't be added over a shoot the person already accepted
     for (const p of await c.docs.list<Project>("projects")) if (p.state !== "archived" && p.stage !== "cancelled") for (const e of p.events)
       if (!e.cancelled && e.date >= b.start && e.date <= b.end && e.slots.some((s) => s.memberId === b.memberId)) throw conflict(`Already assigned to ${e.name} for ${p.clientName} on ${dShort(e.date)}. Reassign that shoot first.`);
   }

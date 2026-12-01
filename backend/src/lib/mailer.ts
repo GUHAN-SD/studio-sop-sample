@@ -1,3 +1,5 @@
+// E-mail is not wired to a provider yet. Every mail the app wants to send (invite, password reset) goes through here.
+// To go live, replace the body of sendMail with SendGrid / Resend / SES / SMTP — nothing else needs to change.
 import { config } from "../config.js";
 
 export interface Mail { to: string; subject: string; text: string }

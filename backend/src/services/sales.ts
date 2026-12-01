@@ -1,3 +1,4 @@
+// Sales flow: Leads → Proposal (validity + advance) → Mark as Booked → Project. Lost clients live in the Lost tab.
 import { z } from "zod";
 import type { Advance, CrewSlot, Deliverable, Lead, LeadStatus, Project, ProjectDeliverable, ProjectEvent, Proposal } from "../domain/types.js";
 import { price } from "../domain/pricing.js";
@@ -14,6 +15,7 @@ import { addPublicToken } from "../db/repo.js";
 import { getLead, getProject, getProposal, log, message, notify, patchProject, publicUrl, type Ctx } from "./ctx.js";
 import { recordPayment } from "./payments.js";
 
+// =============== LEADS ===============
 const LeadEventIn = z.object({ id: zId.optional(), name: z.string().trim().min(1).max(80), date: zDate.optional(), venue: z.string().trim().max(200).optional() });
 export const LeadInput = z.object({
   name: z.string().trim().min(1, "Name is required").max(120),
@@ -27,7 +29,7 @@ export const LeadInput = z.object({
   followUpAt: zDate.optional(),
   telecallerId: zId.optional(),
   address: z.string().trim().max(300).optional(),
-  force: z.boolean().optional(),
+  force: z.boolean().optional(), // create even if the phone number already exists
 });
 
 export async function listLeads(c: Ctx, f: { status?: string; q?: string; stage?: string } = {}) {
@@ -61,6 +63,7 @@ export async function updateLead(c: Ctx, id: string, raw: unknown): Promise<Lead
   return await c.docs.put("leads", next);
 }
 
+/** The browser creates the proposal / project ids itself so its open screens keep working; a server-made one is used when no valid hint comes. */
 const hintId = (v: unknown) => (typeof v === "string" && /^[\w-]{3,60}$/.test(v) ? v : undefined);
 export async function setLeadStatus(c: Ctx, id: string, status: LeadStatus, reason?: string, hint: { proposalId?: unknown; token?: unknown } = {}): Promise<{ proposalId?: string }> {
   if (!["new", "not_attended", "contacted", "lost", "proposal"].includes(status)) throw badRequest("Unknown status");
@@ -95,6 +98,7 @@ export async function restoreLead(c: Ctx, id: string) {
   const l = await getLead(c, id);
   if (l.status !== "lost") throw badRequest("This lead is not in Lost");
   const prev = l.prevStatus && l.prevStatus !== "lost" ? l.prevStatus : "contacted";
+  // a lead whose proposal exists goes back to Proposal and revives that proposal too
   const pr = (await c.docs.list<Proposal>("proposals")).find((p) => p.leadId === id);
   if (pr?.lostAt) await c.docs.patch<Proposal>("proposals", pr.id, { lostAt: undefined, lostReason: undefined });
   await c.docs.patch<Lead>("leads", id, { status: pr ? "proposal" : prev, lostAt: undefined, lostReason: undefined });
@@ -110,12 +114,15 @@ export async function deleteLead(c: Ctx, id: string) {
   await log(c, "Leads", "Deleted", `Deleted lead ${l.name}`, "/leads?stage=lost");
 }
 
+/** Bulk add (CSV / Google Sheet). Skips rows with a bad phone or an existing phone; returns what happened to each. */
+/** "Created Time" from a sheet (ISO, or dd/mm/yyyy [hh:mm]) -> ISO timestamp; unreadable -> undefined. */
 const sheetDate = (v?: string) => {
   const t = v?.trim(); if (!t) return undefined;
   const m = t.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:[ T](\d{1,2}):(\d{2}))?/);
   const d = m ? new Date(`${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}T${(m[4] ?? "00").padStart(2, "0")}:${m[5] ?? "00"}:00+05:30`) : new Date(t);
   return Number.isNaN(d.getTime()) || d.getTime() > Date.now() + 864e5 ? undefined : d.toISOString();
 };
+/** Sheet "platform" column -> lead source: ig / instagram / fb / facebook / meta = Meta Ads; google / youtube = Google Ads. */
 export const sourceFromPlatform = (p?: string) => {
   const t = (p ?? "").trim().toLowerCase();
   if (!t) return undefined;
@@ -137,8 +144,11 @@ export async function importLeads(c: Ctx, rows: ImportRow[], source = "Import") 
       if (dup) {
         out.duplicates++;
         let next = dup;
+        // an earlier import that only said "Google Sheet" now gets its real source from the platform column
         if (fromPlatform && GENERIC_SHEET_SOURCE.test(dup.source)) next = { ...next, source: fromPlatform, platform: next.platform ?? (r.platform?.trim() || undefined) };
+        // spec 3.2: the same person from a new campaign is a new enquiry on the existing lead, not a new lead
         const camp = r.campaign?.trim();
+        // a lead imported earlier without its campaign name gets it now (and the campaign dates / platform if they were missing)
         if (camp && !dup.campaign) next = { ...next, campaign: camp, campaignStartDate: next.campaignStartDate ?? (r.campaignStartDate?.trim() || undefined), campaignEndDate: next.campaignEndDate ?? (r.campaignEndDate?.trim() || undefined), platform: next.platform ?? (r.platform?.trim() || undefined) };
         const known = new Set([next.campaign, ...(dup.enquiries ?? []).map((e) => e.campaign)].filter(Boolean));
         if (camp && !known.has(camp)) {
@@ -161,6 +171,7 @@ export async function importLeads(c: Ctx, rows: ImportRow[], source = "Import") 
   return out;
 }
 
+// =============== PROPOSALS ===============
 const nextNumber = async (c: Ctx) => {
   const max = (await c.docs.list<Proposal>("proposals")).reduce((m, p) => Math.max(m, Number(p.number.split("-").pop()) || 0), 0);
   return `PR-${today().slice(0, 4)}-${String(max + 1).padStart(4, "0")}`;
@@ -200,6 +211,7 @@ export const ProposalInput = z.object({
   validUntil: zDate.optional(),
 });
 
+/** Create (no id) or update. Server-controlled fields (number, token, status, project link, advance) are never taken from the client. */
 export async function saveProposal(c: Ctx, raw: unknown, id?: string): Promise<Proposal> {
   const input = parse(ProposalInput, raw);
   return await tx(async () => {
@@ -220,6 +232,7 @@ export async function saveProposal(c: Ctx, raw: unknown, id?: string): Promise<P
     };
     const next: Proposal = { ...base, ...input, clientEmail: input.clientEmail || undefined, events, validUntil: input.validUntil ?? base.validUntil };
     const pr = price(next);
+    // the advance already agreed must still fit the (possibly changed) total
     if (next.advance.amount > pr.grandTotal) {
       if (next.advance.status === "paid") throw badRequest(`Total can't go below the advance already received (${rupee(next.advance.amount)})`);
       next.advance = { ...next.advance, amount: pr.grandTotal };
@@ -313,6 +326,7 @@ export async function setAdvance(c: Ctx, proposalId: string, raw: unknown): Prom
     return advance;
   });
 }
+/** Advance of a project: through its proposal when there is one (so both stay in step), else directly on the project. */
 export async function setProjectAdvance(c: Ctx, projectId: string, raw: unknown): Promise<Advance> {
   const pr = await getProject(c, projectId);
   const linked = pr.proposalId ? await c.docs.get<Proposal>("proposals", pr.proposalId) : undefined;
@@ -347,6 +361,7 @@ export async function restoreProposal(c: Ctx, id: string) {
 
 const projectPrefix = (name: string) => (name.match(/[A-Za-z]+/g) ?? []).map((w) => w[0]).join("").toUpperCase().slice(0, 3) || "PRJ";
 
+/** "Mark as Booked": creates the project. Allowed with the advance still pending. */
 export async function bookProposal(c: Ctx, id: string, by?: string, hint?: unknown): Promise<{ projectId: string; created: boolean }> {
   return await tx(async () => {
     const p = await getProposal(c, id);
@@ -391,6 +406,7 @@ export async function bookProposal(c: Ctx, id: string, by?: string, hint?: unkno
   });
 }
 
+// =============== PUBLIC proposal page (client) ===============
 export async function publicProposalView(c: Ctx, id: string) {
   let p = await getProposal(c, id);
   if (p.status === "draft" || p.lostAt) throw notFound("This proposal is not available");
@@ -404,7 +420,7 @@ export async function publicProposalView(c: Ctx, id: string) {
   return {
     number: p.number, version: p.version, status: p.status, clientName: p.clientName, validUntil: p.validUntil, sentAt: p.sentAt, terms: p.terms,
     acceptedName: p.acceptedName, acceptedAt: p.acceptedAt,
-    events: p.events.map((e) => ({ name: e.name, date: e.date, venue: e.venue })),
+    events: p.events.map((e) => ({ name: e.name, date: e.date, venue: e.venue })), // crew costs and markup stay private
     deliverables: p.deliverables.filter((d) => d.enabled).map((d) => {
       const def = dels.find((x) => x.id === d.deliverableId);
       return { id: d.deliverableId, category: def?.category, text: (def?.text ?? "").replace(/\{(\w+)\}/g, (_, k) => d.values[k] ?? "") };
@@ -440,6 +456,7 @@ export async function requestChanges(c: Ctx, id: string, msg: unknown) {
   return { ok: true };
 }
 
+// =============== DEALS (the Sales board) ===============
 export async function deals(c: Ctx, stage?: Stage) {
   const all = buildDeals(await c.docs.list<Lead>("leads"), await c.docs.list<Proposal>("proposals"), await c.docs.list<Project>("projects"));
   return (stage ? all.filter((d) => d.stage === stage) : all).sort((a, b) => b.sortAt.localeCompare(a.sortAt));
@@ -456,6 +473,7 @@ export async function dealSummary(c: Ctx) {
     expired: all.filter((d) => d.expired).length,
   };
 }
+/** WhatsApp reminder to a client for the pending advance (recorded with a one-tap wa.me link). */
 export async function remindAdvance(c: Ctx, key: string) {
   const d = (await deals(c)).find((x) => x.key === key);
   if (!d || !d.phone || !d.advance) throw notFound("Deal not found");

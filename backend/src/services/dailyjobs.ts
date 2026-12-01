@@ -1,3 +1,5 @@
+// Chapter 14.2 / 15 scheduled work (idempotent — safe to run every few minutes):
+//  recurring overheads · lead follow-up lists · hand-over overdue · task due soon · payment milestone due.
 import type { Expense, Handover, Lead, Member, Project, Task } from "../domain/types.js";
 import { payLinkOf } from "../domain/rules.js";
 import { addDays, daysBetween, dShort, rupee } from "../lib/dates.js";
@@ -11,6 +13,7 @@ export async function runChapterJobs(c: Ctx, day: string, firstRunToday: boolean
   const members = await c.docs.list<Member>("members");
   const projects = await c.docs.list<Project>("projects");
 
+  // Ch 14.2 recurring overheads create their monthly entry automatically (day capped at 28 so every month has it)
   const expenses = await c.docs.list<Expense>("expenses");
   const cur = day.slice(0, 7);
   for (const e of expenses.filter((x) => x.recurring && !x.projectId && !x.recurringOf)) {
@@ -26,6 +29,7 @@ export async function runChapterJobs(c: Ctx, day: string, firstRunToday: boolean
   }
 
   if (firstRunToday) {
+    // Ch 15 lead follow-ups due today → each telecaller gets the daily list (in-app + WhatsApp summary)
     const due = (await c.docs.list<Lead>("leads")).filter((l) => l.followUpAt && l.followUpAt.slice(0, 10) <= day && !["lost", "proposal"].includes(l.status) && !projects.some((p) => p.leadId === l.id));
     const by = new Map<string, Lead[]>();
     for (const l of due) by.set(l.telecallerId ?? "", [...(by.get(l.telecallerId ?? "") ?? []), l]);
@@ -35,6 +39,7 @@ export async function runChapterJobs(c: Ctx, day: string, firstRunToday: boolean
       if (m?.phone) await message(c, { to: m.phone, toName: m.name, template: "followup_daily", text: `Follow-ups due today (${ls.length}): ${ls.slice(0, 15).map((l) => `${l.name} ${l.phone}`).join("; ")}` });
       out.followUps++;
     }
+    // Ch 15 hand-over overdue → admin (crew name, event, hours late). Hand-over is due the morning after the shoot.
     const handovers = await c.docs.list<Handover>("handovers");
     for (const p of projects) {
       if (p.state !== "active" || p.stage === "cancelled") continue;
@@ -47,6 +52,7 @@ export async function runChapterJobs(c: Ctx, day: string, firstRunToday: boolean
     }
   }
 
+  // Ch 15 editor task due soon (within 2 days)
   for (const t of await c.docs.list<Task>("tasks")) {
     if (t.status === "done" || !t.due || !t.editorId || t.dueRemindedOn || t.due > addDays(day, 2) || t.due < day) continue;
     const m = members.find((x) => x.id === t.editorId);
@@ -55,6 +61,7 @@ export async function runChapterJobs(c: Ctx, day: string, firstRunToday: boolean
     out.dueSoon++;
   }
 
+  // Ch 15 payment milestone due → client + admin, once per day per milestone
   for (const p of projects) {
     if (p.state !== "active" || p.stage === "cancelled") continue;
     for (const r of p.schedule) {

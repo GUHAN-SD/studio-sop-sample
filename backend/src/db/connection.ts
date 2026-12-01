@@ -1,10 +1,18 @@
+// Storage: PostgreSQL (node-postgres pool).
+//  - Platform data (studios, users, sessions, plans, purchases, admin, WhatsApp queue) lives in real tables.
+//  - Studio data (leads, proposals, projects …) lives in one real table per collection (d_leads, d_projects …),
+//    every row scoped by studio_id, the record itself as JSONB (same shape as the frontend types).
+//  - tx() runs everything inside one transaction; queries made inside it automatically use that connection
+//    (AsyncLocalStorage), so services never pass a client around.
 import { AsyncLocalStorage } from "node:async_hooks";
 import pg from "pg";
 import { config } from "../config.js";
 
+// COUNT(*) etc. come back as bigint (text) from Postgres — we only ever count small numbers.
 pg.types.setTypeParser(20, (v) => Number(v));
 pg.types.setTypeParser(1700, (v) => Number(v));
 
+/** Collection names (one per frontend store array). */
 export const COLLS = [
   "leads", "proposals", "projects", "payments", "handovers", "tasks", "proofComments", "expenses", "blocks",
   "activities", "notifications", "messages", "members", "eventTypes", "crewRoles", "deliverables", "presets",
@@ -30,6 +38,12 @@ CREATE TABLE IF NOT EXISTS studios (
   last_login TEXT,
   last_daily_run TEXT
 );
+CREATE TABLE IF NOT EXISTS studio_drive (
+  studio_id TEXT PRIMARY KEY REFERENCES studios(id) ON DELETE CASCADE,
+  refresh_token TEXT NOT NULL,
+  email TEXT,
+  connected_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
   studio_id TEXT NOT NULL REFERENCES studios(id) ON DELETE CASCADE,
@@ -51,6 +65,9 @@ CREATE INDEX IF NOT EXISTS users_studio ON users (studio_id);
 -- Ch 18: 2-step login for Owner / Admin (TOTP, Google Authenticator compatible)
 ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_enabled INTEGER NOT NULL DEFAULT 0;
+-- self sign-up of team members (waits for the owner) and e-mail OTP password reset
+ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_approval INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_attempts INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS users_invite ON users (invite_token_hash) WHERE invite_token_hash IS NOT NULL;
 CREATE INDEX IF NOT EXISTS users_reset ON users (reset_token_hash) WHERE reset_token_hash IS NOT NULL;
 CREATE TABLE IF NOT EXISTS sessions (
@@ -120,6 +137,12 @@ CREATE TABLE IF NOT EXISTS admin_users (
   locked_until TEXT,
   created_at TEXT NOT NULL
 );
+-- existing admins keep their authenticator step (default 1); admins created from the login page start without it
+ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS totp_enabled INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS name TEXT;
+ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS reset_token_hash TEXT;
+ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS reset_expires TEXT;
+ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS reset_attempts INTEGER NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS admin_sessions (
   token_hash TEXT PRIMARY KEY,
   admin_id TEXT NOT NULL,
@@ -324,12 +347,14 @@ function pool(): pg.Pool {
   const ssl = config.databaseSsl === "off" || config.databaseSsl === "false" ? false
     : config.databaseSsl === "no-verify" ? { rejectUnauthorized: false }
     : config.databaseSsl === "require" || config.databaseSsl === "true" ? { rejectUnauthorized: true }
-    : undefined;
+    : undefined; // let the connection string decide (?sslmode=require)
+  // a custom schema is passed as a start-up option (tests, or several apps in one database). Not for connection poolers that refuse start-up options.
   _pool = new pg.Pool({ connectionString: config.databaseUrl, max: config.poolMax, ssl, idleTimeoutMillis: 30_000, connectionTimeoutMillis: 10_000, options: config.databaseSchema ? `-c search_path=${config.databaseSchema}` : undefined });
   _pool.on("error", (e) => console.error("[db] idle client error", e.message));
   return _pool;
 }
 
+/** Create the tables (idempotent). Call once at start-up; every other call waits for it. */
 export function initDb(): Promise<void> {
   if (!_ready) {
     _ready = (async () => {
@@ -338,7 +363,7 @@ export function initDb(): Promise<void> {
       const c = await p.connect();
       try {
         await c.query(`SET search_path TO ${quoted(schemaName())}`);
-        await c.query("SELECT pg_advisory_lock(727001)");
+        await c.query("SELECT pg_advisory_lock(727001)"); // several servers starting together must not race on CREATE
         try { await c.query(SCHEMA); } finally { await c.query("SELECT pg_advisory_unlock(727001)"); }
       } finally { c.release(); }
     })().catch((e) => { _ready = null; throw e; });
@@ -346,6 +371,7 @@ export function initDb(): Promise<void> {
   return _ready;
 }
 
+/** Close the pool. Tests pass drop = true to delete their throw-away schema. */
 export async function closeDb(drop = false) {
   if (!_pool) return;
   if (drop && config.databaseSchema) await _pool.query(`DROP SCHEMA IF EXISTS ${quoted(config.databaseSchema)} CASCADE`).catch(() => {});
@@ -353,6 +379,7 @@ export async function closeDb(drop = false) {
   _pool = null; _ready = null;
 }
 
+/** `?` placeholders → `$1, $2 …` (the SQL in this code base never contains a literal question mark). */
 const toPg = (sql: string) => { let i = 0; return sql.replace(/\?/g, () => `$${++i}`); };
 const norm = (a: Arg[]) => a.map((x) => (x === undefined ? null : x));
 
@@ -365,8 +392,15 @@ async function query<T extends pg.QueryResultRow>(sql: string, args: Arg[]) {
 
 export const row = async <T>(sql: string, ...args: Arg[]) => (await query(sql, args)).rows[0] as T | undefined;
 export const rows = async <T>(sql: string, ...args: Arg[]) => (await query(sql, args)).rows as T[];
+/** Run a write; returns how many rows it changed. */
 export const run = async (sql: string, ...args: Arg[]) => ({ changes: (await query(sql, args)).rowCount ?? 0 });
 
+/**
+ * Run fn atomically. Nested calls join the outer transaction.
+ * `lock` (usually a studio id) takes a Postgres advisory lock held until commit, so two requests changing the same studio
+ * run one after the other — this is what keeps "is this person free?" checks and the booking that follows them consistent,
+ * across any number of servers.
+ */
 export async function tx<T>(fn: () => Promise<T>, lock?: string): Promise<T> {
   const outer = als.getStore();
   if (outer) {
@@ -374,7 +408,11 @@ export async function tx<T>(fn: () => Promise<T>, lock?: string): Promise<T> {
     return fn();
   }
   await initDb();
-  const c = await pool().connect();
+  // Wait for this studio's turn BEFORE taking a database connection. Otherwise 50 team members of one studio would each hold a
+  // connection while waiting for the lock and use up the whole pool, and every other studio would be stuck behind them.
+  const releaseLocal = lock ? await acquireLocal(lock) : undefined;
+  let c: pg.PoolClient;
+  try { c = await pool().connect(); } catch (e) { releaseLocal?.(); throw e; }
   try {
     await c.query("BEGIN");
     if (lock) await c.query("SELECT pg_advisory_xact_lock(hashtext($1))", [lock]);
@@ -384,11 +422,26 @@ export async function tx<T>(fn: () => Promise<T>, lock?: string): Promise<T> {
   } catch (e) {
     await c.query("ROLLBACK").catch(() => {});
     throw e;
-  } finally { c.release(); }
+  } finally { c.release(); releaseLocal?.(); }
 }
 
+/** One-at-a-time queue per lock name inside this server process (the Postgres advisory lock still covers several servers). */
+const localLocks = new Map<string, Promise<void>>();
+async function acquireLocal(key: string): Promise<() => void> {
+  const prev = localLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const mine = new Promise<void>((r) => { release = r; });
+  const chain = prev.then(() => mine);
+  localLocks.set(key, chain);
+  await prev;
+  return () => { release(); if (localLocks.get(key) === chain) localLocks.delete(key); };
+}
+
+/** Atomic work for one studio (public links, background jobs). Same as tx(fn, studioId). */
 export const withStudio = <T>(studioId: string, fn: () => Promise<T>) => tx(fn, `studio:${studioId}`);
 
+/** Inside a request: wait for the studio lock (held until the transaction ends). */
 export const lockStudio = (studioId: string) => tx(async () => {}, `studio:${studioId}`);
 
+/** Run fn OUTSIDE the current transaction (own connection, commits at once). For facts that must survive a rolled-back request, e.g. "sheet sync failed". */
 export const detached = <T>(fn: () => Promise<T>): Promise<T> => als.exit(fn);

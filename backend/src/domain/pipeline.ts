@@ -1,3 +1,4 @@
+// Sales pipeline — Leads → Waiting for booking (proposal + advance) → Booked (project). One deal = one client in one stage.
 import type { Advance, Lead, Project, Proposal } from "./types.js";
 import { price } from "./pricing.js";
 import { today as istToday } from "../lib/clock.js";
@@ -18,9 +19,9 @@ export interface Deal {
   validUntil?: string;
   proposalNumber?: string;
   proposalStatus?: Proposal["status"];
-  expired: boolean;
-  late: boolean;
-  readyToBook: boolean;
+  expired: boolean;       // proposal validity passed (not booked)
+  late: boolean;          // advance pending and the promised date is over
+  readyToBook: boolean;   // advance is paid but the project is not created yet
   sortAt: string;
   lostAt?: string;
   lostReason?: string;
@@ -51,7 +52,7 @@ export function buildDeals(leads: Lead[], proposals: Proposal[], projects: Proje
     if (proposalLeadIds.has(l.id)) continue;
     out.push({ key: l.id, stage: l.status === "lost" ? "lost" : "lead", name: l.name, phone: l.phone, leadId: l.id, shootDate: first(l.events.map((e) => e.date)), total: 0, expired: false, late: false, readyToBook: false, sortAt: l.createdAt, lostAt: l.lostAt, lostReason: l.lostReason });
   }
-  for (const pr of projects) {
+  for (const pr of projects) { // projects created without a proposal but with a pending advance
     if (pr.state === "archived" || proposalProjectIds.has(pr.id) || !pr.advance || pr.advance.amount <= 0 || pr.advance.status !== "pending") continue;
     out.push({ key: pr.id, stage: "booking", name: pr.clientName, phone: pr.clientPhone, projectId: pr.id, shootDate: first(pr.events.map((e) => e.date)), total: pr.budget, advance: pr.advance, expired: false, late: !!pr.advance.expectedDate && pr.advance.expectedDate < today, readyToBook: false, sortAt: pr.number });
   }

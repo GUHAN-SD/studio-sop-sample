@@ -9,6 +9,7 @@ export const notFound = (what = "Not found") => new HttpError(404, what, "not_fo
 export const conflict = (m: string) => new HttpError(409, m, "conflict");
 export const tooMany = (m: string) => new HttpError(429, m, "too_many");
 
+/** Services return `string | null` (error text) in the frontend store; here a message becomes a 400. */
 export const orFail = (err: string | null | undefined | { error?: string }) => {
   const m = typeof err === "string" ? err : err && "error" in err ? err.error : null;
   if (m) throw badRequest(m);

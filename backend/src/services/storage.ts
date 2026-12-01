@@ -1,3 +1,8 @@
+// Photo & video storage on Google Drive (Studio CRM PDF, F2/F3/F6/F12).
+//  - The browser uploads straight to a Drive "resumable upload" session this server opens, so file bytes never pass through the API.
+//  - Drive folders are created automatically:  All Projects / <YYYY-MM> <Client> / Photos / Photo by <Crew> , Low-Res , Thumbs , Selected , Important , Album , Video.
+//  - The studio's Drive stays private. Clients and admins view files through short-lived signed /media links that this server streams from Drive (F12).
+// One Google account (CCM's) is connected through backend/.env: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN (see scripts/drive-auth.mjs).
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { Readable } from "node:stream";
@@ -8,6 +13,8 @@ import { config } from "../config.js";
 import { badRequest, notFound } from "../lib/errors.js";
 import type { Project } from "../domain/types.js";
 import type { Ctx } from "./ctx.js";
+import { driveStudioId } from "./drive-ctx.js";
+import { getOwnToken, ownTokenCached, primeDriveStudio, requireOwn } from "./drive-accounts.js";
 
 function readLiveEnvKey(key: string): string {
   try {
@@ -18,6 +25,7 @@ function readLiveEnvKey(key: string): string {
       if (val) process.env[key] = val;
     }
   } catch {
+    // ignore if .env is absent (e.g. automated tests)
   }
   return process.env[key] ?? "";
 }
@@ -25,10 +33,13 @@ function readLiveEnvKey(key: string): string {
 const getClientId = () => process.env.GOOGLE_CLIENT_ID || readLiveEnvKey("GOOGLE_CLIENT_ID");
 const getClientSecret = () => process.env.GOOGLE_CLIENT_SECRET || readLiveEnvKey("GOOGLE_CLIENT_SECRET");
 const getRefreshToken = () => (process.env.GOOGLE_API_BASE ? (process.env.GOOGLE_REFRESH_TOKEN ?? "") : readLiveEnvKey("GOOGLE_REFRESH_TOKEN"));
+/** Optional: put "All Projects" inside an existing Drive folder instead of the Drive root. */
 const getRootParent = () => process.env.DRIVE_ROOT_FOLDER_ID ?? "";
+/** Ceiling shown in the dashboard (Google gives 15 GB free per account; raise it after buying Google One storage). */
 export const STORAGE_LIMIT_GB = Number(process.env.STORAGE_LIMIT_GB) || 15;
 export const STORAGE_LIMIT_BYTES = STORAGE_LIMIT_GB * 1024 * 1024 * 1024;
 
+// GOOGLE_API_BASE only exists so the automated tests can point at a local mock Drive; leave it unset in real use.
 const getGoogleBase = () => (process.env.GOOGLE_API_BASE ?? "https://www.googleapis.com").replace(/\/$/, "");
 const getTokenUrl = () => (process.env.GOOGLE_API_BASE ? `${getGoogleBase()}/token` : "https://oauth2.googleapis.com/token");
 const getDriveApi = () => `${getGoogleBase()}/drive/v3`;
@@ -37,7 +48,17 @@ const FOLDER = "application/vnd.google-apps.folder";
 const DRIVE_ID = /^[A-Za-z0-9_-]{10,200}$/;
 const UPLOAD_TOKEN = /^up_[a-f0-9]{24}$/;
 
-export const storageConfigured = () => !!(getClientId() && getClientSecret() && getRefreshToken());
+/** True when Google sign-in is set up AND either this studio connected its own Drive or the shared (.env) Drive may be used. */
+export const storageConfigured = () => {
+  if (!(getClientId() && getClientSecret())) return false;
+  const sid = driveStudioId();
+  return ownTokenCached(sid) || !!getRefreshToken();
+};
+/** Forget every cached Drive token / folder id of a studio (after it connects or disconnects its Drive). */
+export function forgetStudioDrive(studioId: string): void {
+  accessCache.delete(studioId);
+  for (const k of [...folderCache.keys()]) if (k.startsWith(`${studioId}|`)) folderCache.delete(k);
+}
 
 export function sessionFolderLabel(sessionNumber: number): string {
   const n = Math.max(1, Math.floor(sessionNumber || 1));
@@ -57,26 +78,46 @@ export function sessionDisplayLabel(sessionNumber: number): string {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-let cached: { value: string; exp: number } | null = null;
+// ---------------- Google sign-in (refresh token -> short-lived access token) ----------------
+// Each studio uses ITS OWN Drive (connected in Settings → Storage). Studios that have not connected use the shared .env Drive,
+// unless DRIVE_REQUIRE_OWN=1 (then they must connect first; studios listed in DRIVE_CCM_STUDIOS keep the shared Drive).
+const accessCache = new Map<string, { value: string; exp: number }>();
+const tenant = () => driveStudioId() ?? "env";
+async function resolveToken(): Promise<{ key: string; token: string; own: boolean }> {
+  const sid = driveStudioId();
+  if (sid) {
+    const own = await getOwnToken(sid);
+    if (own) return { key: sid, token: own, own: true };
+    if (requireOwn(sid)) throw badRequest("Google Drive is not connected for this studio. Open Settings → Storage and click “Connect Google Drive” first.");
+  }
+  if (!getClientId() || !getClientSecret() || !getRefreshToken()) throw badRequest("Photo storage is not set up yet. Open Settings → Storage and click “Connect Google Drive” (or, for the shared Drive, add GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / GOOGLE_REFRESH_TOKEN to backend/.env).");
+  return { key: "env", token: getRefreshToken(), own: false };
+}
 async function accessToken(force = false): Promise<string> {
-  if (!storageConfigured()) throw badRequest("Photo storage is not set up yet. Add GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / GOOGLE_REFRESH_TOKEN to backend/.env (run scripts/drive-auth.mjs to get the token), then restart the server.");
-  if (!force && cached && cached.exp > Date.now() + 60_000) return cached.value;
+  const { key, token, own } = await resolveToken();
+  const hit = accessCache.get(key);
+  if (!force && hit && hit.exp > Date.now() + 60_000) return hit.value;
   const r = await fetch(getTokenUrl(), {
     method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ client_id: getClientId(), client_secret: getClientSecret(), refresh_token: getRefreshToken(), grant_type: "refresh_token" }),
+    body: new URLSearchParams({ client_id: getClientId(), client_secret: getClientSecret(), refresh_token: token, grant_type: "refresh_token" }),
   });
   const j = (await r.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; error?: string };
-  if (!r.ok || !j.access_token) throw badRequest(`Google Drive sign-in failed (${j.error ?? r.status}). Run scripts/drive-auth.mjs again and update GOOGLE_REFRESH_TOKEN in backend/.env.`);
-  cached = { value: j.access_token, exp: Date.now() + (j.expires_in ?? 3600) * 1000 };
-  return cached.value;
+  if (!r.ok || !j.access_token) {
+    throw badRequest(own
+      ? `Your Google Drive connection stopped working (${j.error ?? r.status}). Open Settings → Storage and connect Google Drive again.`
+      : `Google Drive sign-in failed (${j.error ?? r.status}). Run scripts/drive-auth.mjs again and update GOOGLE_REFRESH_TOKEN in backend/.env.`);
+  }
+  accessCache.set(key, { value: j.access_token, exp: Date.now() + (j.expires_in ?? 3600) * 1000 });
+  return j.access_token;
 }
 
+/** fetch() with the Drive access token; one retry on an expired token, backoff retries on 429 / 5xx. */
 async function dfetch(url: string, init: RequestInit = {}, attempt = 0): Promise<Response> {
   const token = await accessToken(attempt > 0 && attempt === 1);
   const headers = new Headers(init.headers);
   headers.set("Authorization", `Bearer ${token}`);
   const r = await fetch(url, { ...init, headers });
-  if (r.status === 401 && attempt < 1) { cached = null; return dfetch(url, init, attempt + 1); }
+  if (r.status === 401 && attempt < 1) { accessCache.delete(tenant()); return dfetch(url, init, attempt + 1); }
   if ((r.status === 429 || r.status >= 500) && attempt < 3) { await sleep(500 * 2 ** attempt); return dfetch(url, init, attempt + 1); }
   return r;
 }
@@ -103,6 +144,7 @@ async function findOne(q: string): Promise<DriveFile | undefined> {
 }
 const cleanName = (s: string, max = 120) => (s.replace(/[\\/:*?"<>|\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().slice(0, max)) || "Untitled";
 
+// ---------------- folders (find-or-create, no duplicates even when many uploads start at once) ----------------
 const folderCache = new Map<string, string>();
 const inflight = new Map<string, Promise<string>>();
 function once(key: string, fn: () => Promise<string>): Promise<string> {
@@ -119,7 +161,7 @@ async function createFolder(name: string, parentId: string, props: Record<string
   });
 }
 async function childFolder(parentId: string, name: string): Promise<string> {
-  const key = `${parentId}/${name}`;
+  const key = `${tenant()}|${parentId}/${name}`;
   const hit = folderCache.get(key);
   if (hit) return hit;
   return await once(`c|${key}`, async () => {
@@ -129,12 +171,13 @@ async function childFolder(parentId: string, name: string): Promise<string> {
     return id;
   });
 }
-const rootFolder = () => childFolder(getRootParent() || "root", "All Projects");
+const rootFolder = async () => childFolder((driveStudioId() && (await getOwnToken(driveStudioId()!))) ? "root" : getRootParent() || "root", "All Projects");
 const projectLabel = (p: Project) => {
   const first = [...(p.events ?? [])].map((e) => e.date).filter(Boolean).sort()[0];
   const ym = (first ?? new Date().toISOString()).slice(0, 7);
   return cleanName(`${ym} ${p.clientName}`);
 };
+/** The project's own folder, found by the projectId stored on it (so renaming it in Drive never creates a duplicate). */
 async function projectFolder(c: Ctx, projectId: string): Promise<string> {
   const key = `${c.studio.id}|${projectId}`;
   const hit = folderCache.get(key);
@@ -152,8 +195,11 @@ async function projectFolder(c: Ctx, projectId: string): Promise<string> {
 }
 export interface DriveTarget {
   projectId: string;
+  /** folders to walk through, e.g. ["Karthik Raja", "2026-11-08 · Abhi Naveen · Wedding", "Photos"] */
   path: string[];
+  /** crew uploads: stamped on the Drive file so it can never be confused with another event of the same client. */
   eventId?: string;
+  /** true = start the path under "All Projects" (crew uploads: member / event / Photos). Default = start inside the project's own folder. */
   fromRoot?: boolean;
 }
 async function folderFor(c: Ctx, t: DriveTarget): Promise<string> {
@@ -161,6 +207,7 @@ async function folderFor(c: Ctx, t: DriveTarget): Promise<string> {
   for (const seg of t.path) id = await childFolder(id, cleanName(seg, 80));
   return id;
 }
+/** If the studio deleted a folder in Drive, our cached id is dead — forget the cache and try once more. */
 async function withFolderRetry<T>(fn: () => Promise<T>): Promise<T> {
   try { return await fn(); }
   catch (e) {
@@ -170,21 +217,25 @@ async function withFolderRetry<T>(fn: () => Promise<T>): Promise<T> {
 }
 const assertOwn = (c: Ctx, f: DriveFile) => { if (f.appProperties?.studioId !== c.studio.id) throw badRequest("That file does not belong to your studio"); };
 
+/** Folder id + "Open in Google Drive" link + readable path for any target (creates the folders if they do not exist yet). */
 export async function folderInfo(c: Ctx, t: DriveTarget): Promise<{ url?: string; path: string }> {
   const id = await withFolderRetry(() => folderFor(c, t));
   const f = await getFile(id);
   return { url: f.webViewLink, path: [t.fromRoot ? "All Projects" : f.name ?? "Project", ...t.path.map((x) => cleanName(x, 80))].join(" / ") };
 }
+/** "Open in Google Drive" link for a project's folder — the admin can download it as a zip or sync it with Drive desktop (PDF F6 step 1). */
 export async function projectFolderLink(c: Ctx, projectId: string): Promise<{ url?: string; name?: string }> {
   const id = await withFolderRetry(() => projectFolder(c, projectId));
   const f = await getFile(id);
   return { url: f.webViewLink, name: f.name };
 }
 
+// ---------------- upload: step 1 — open a resumable session, the browser PUTs the file to it ----------------
 const RAW_EXT = /\.(cr2|cr3|nef|arw|raf|rw2|dng|orf)$/i;
 async function openSession(c: Ctx, target: DriveTarget, fileName: string, contentType: string, role: "original") {
   return await withFolderRetry(async () => {
     const parent = await folderFor(c, target);
+    // Crew tree: crew uploads land inside Photos/Original or Videos/Original, with Low-Resolution, Selected & Important alongside Original.
     const pathLen = target.path?.length ?? 0;
     const leaf = pathLen > 0 ? target.path[pathLen - 1] : undefined;
     const prevSeg = pathLen > 1 ? target.path[pathLen - 2] : undefined;
@@ -197,6 +248,7 @@ async function openSession(c: Ctx, target: DriveTarget, fileName: string, conten
     const token = `up_${crypto.randomBytes(12).toString("hex")}`;
     const r = await dfetch(`${getDriveUpload()}/files?uploadType=resumable&fields=id`, {
       method: "POST",
+      // Origin makes Drive answer the browser's chunk uploads with the CORS headers it needs.
       headers: { "Content-Type": "application/json; charset=UTF-8", "X-Upload-Content-Type": contentType || "application/octet-stream", Origin: c.origin || config.appUrl },
       body: JSON.stringify({ name: cleanName(fileName, 200), parents: [parent], appProperties: { studioId: c.studio.id, projectId: target.projectId, ...(target.eventId ? { eventId: target.eventId } : {}), uploadToken: token, role } }),
     });
@@ -207,6 +259,7 @@ async function openSession(c: Ctx, target: DriveTarget, fileName: string, conten
   });
 }
 
+/** Server-side chunk proxy fallback when browser CORS/network blocks direct Google Drive PUT responses. */
 export async function proxyDriveChunk(uploadUrl: string, contentRange: string, body: Buffer): Promise<{ status: number; range: string | null; text: string }> {
   const cleanUrl = uploadUrl.trim();
   if (!cleanUrl.startsWith("https://www.googleapis.com/upload/drive/") && !cleanUrl.startsWith(getDriveUpload())) {
@@ -227,15 +280,18 @@ export async function presignUpload(c: Ctx, target: DriveTarget, fileName: strin
   if (!/^image\//.test(contentType) && !RAW_EXT.test(fileName)) throw badRequest("Only image / RAW photo files can be uploaded here");
   return await openSession(c, target, fileName, contentType, "original");
 }
+/** Editor's finished album as ONE PDF. */
 export async function presignPdfUpload(c: Ctx, target: DriveTarget, fileName: string, contentType: string) {
   if (contentType !== "application/pdf" && !/\.pdf$/i.test(fileName)) throw badRequest("Only a PDF file can be uploaded here");
   return await openSession(c, target, fileName, "application/pdf", "original");
 }
+/** Same for video (crew footage, editor review video) — no thumbnail is made for video. */
 export async function presignVideoUpload(c: Ctx, target: DriveTarget, fileName: string, contentType: string) {
   if (!/^video\//.test(contentType)) throw badRequest("Only video files can be uploaded here");
   return await openSession(c, target, fileName, contentType, "original");
 }
 
+/** Find the Drive file behind an upload token. The browser usually sends the Drive id too; otherwise search by the token we stamped on the session. */
 async function resolveUpload(c: Ctx, key: string, driveId?: string): Promise<DriveFile> {
   let f: DriveFile | undefined;
   if (UPLOAD_TOKEN.test(key)) {
@@ -245,7 +301,7 @@ async function resolveUpload(c: Ctx, key: string, driveId?: string): Promise<Dri
     }
     for (let i = 0; !f && i < 8; i++) {
       f = await findOne(`trashed=false and appProperties has { key='uploadToken' and value='${key}' }`);
-      if (!f) await sleep(600 * (i + 1));
+      if (!f) await sleep(600 * (i + 1)); // Drive's search index can lag a few seconds behind a fresh upload
     }
     if (!f) throw badRequest("The file did not reach Google Drive — please upload it again");
   } else if (DRIVE_ID.test(key)) {
@@ -261,6 +317,7 @@ async function downloadBytes(id: string): Promise<Buffer> {
   if (!r.ok) throw await driveError(r);
   return Buffer.from(await r.arrayBuffer());
 }
+/** Small files (thumbnails, low-res copies) go up in one multipart request. */
 async function uploadSmall(parentId: string, name: string, mime: string, bytes: Buffer, props: Record<string, string>): Promise<string> {
   const b = `crm${crypto.randomBytes(8).toString("hex")}`;
   const meta = JSON.stringify({ name, parents: [parentId], appProperties: props });
@@ -273,6 +330,7 @@ async function uploadSmall(parentId: string, name: string, mime: string, bytes: 
 }
 const baseName = (n: string) => n.replace(/\.[A-Za-z0-9]{2,5}$/, "") || n;
 
+/** Step 2: the browser says the upload finished. We confirm it in Drive, check it is this studio's, count the bytes, and make a small preview for the admin grid. */
 export async function finalizeUpload(c: Ctx, key: string, _clientSize: number, opts?: { skipThumb?: boolean; driveId?: string }): Promise<{ key: string; thumbKey?: string; sizeBytes: number }> {
   const f = await resolveUpload(c, key, opts?.driveId);
   const sizeBytes = Number(f.size ?? 0);
@@ -286,19 +344,21 @@ export async function finalizeUpload(c: Ctx, key: string, _clientSize: number, o
       const projectId = f.appProperties?.projectId ?? "";
       const parent = await withFolderRetry(() => folderFor(c, { projectId, path: ["Thumbs"] }));
       thumbKey = await uploadSmall(parent, `${baseName(f.name ?? f.id)}.jpg`, "image/jpeg", thumb, { studioId: c.studio.id, projectId, role: "thumb", of: f.id });
-    } catch { }
+    } catch { /* a preview is best-effort — the photo itself still works without it (RAW files cannot be previewed here) */ }
   }
   await bumpUsage(c, sizeBytes);
   return { key: f.id, thumbKey, sizeBytes };
 }
 
+// ---------------- viewing: short-lived signed links that this server streams from Drive (F12) ----------------
 const signingKey = () => crypto.createHash("sha256").update(`media|${getClientSecret()}|${getRefreshToken()}`).digest();
 const b64u = (b: Buffer | string) => Buffer.from(b).toString("base64url");
 const mac = (payload: string) => crypto.createHmac("sha256", signingKey()).update(payload).digest("base64url");
 export interface MediaOpts { download?: boolean; name?: string }
+/** A fresh link that works for `expiresInSec` seconds. Cheap: no Drive call, just a signature. */
 export async function signGetUrl(key: string, expiresInSec = 600, opts?: MediaOpts): Promise<string> {
   if (!storageConfigured() || !DRIVE_ID.test(key)) return "";
-  const payload = b64u(JSON.stringify({ k: key, e: Math.floor(Date.now() / 1000) + expiresInSec, ...(opts?.download ? { d: 1, n: opts.name } : {}) }));
+  const payload = b64u(JSON.stringify({ k: key, s: driveStudioId(), e: Math.floor(Date.now() / 1000) + expiresInSec, ...(opts?.download ? { d: 1, n: opts.name } : {}) }));
   return `${config.apiUrl}/api/v1/media/${payload}.${mac(payload)}`;
 }
 export async function signGetUrls(keys: { key?: string; thumbKey?: string }[], expiresInSec = 600): Promise<{ url?: string; thumbUrl?: string }[]> {
@@ -307,14 +367,16 @@ export async function signGetUrls(keys: { key?: string; thumbKey?: string }[], e
     thumbUrl: thumbKey ? (await signGetUrl(thumbKey, expiresInSec)) || undefined : undefined,
   })));
 }
+/** GET /api/v1/media/:token — no login (the signed, expiring token is the key). Supports Range so video can seek. */
 export async function serveMedia(req: ExpressRequest, res: ExpressResponse): Promise<void> {
   const token = String(req.params.token ?? "");
   const [payload, sig] = token.split(".");
   const ok = !!payload && !!sig && sig.length === mac(payload).length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(mac(payload)));
-  let data: { k?: string; e?: number; d?: number; n?: string } = {};
-  try { data = JSON.parse(Buffer.from(payload ?? "", "base64url").toString("utf8")); } catch { }
+  let data: { k?: string; s?: string; e?: number; d?: number; n?: string } = {};
+  try { data = JSON.parse(Buffer.from(payload ?? "", "base64url").toString("utf8")); } catch { /* handled below */ }
   if (!ok || !data.k || !DRIVE_ID.test(data.k) || !data.e || data.e < Date.now() / 1000) { res.status(403).json({ error: "This link has expired — reload the page", code: "link_expired" }); return; }
   try {
+    if (data.s) await primeDriveStudio(data.s);
     const headers: Record<string, string> = {};
     if (typeof req.headers.range === "string") headers.Range = req.headers.range;
     const r = await dfetch(`${getDriveApi()}/files/${data.k}?alt=media`, { headers });
@@ -336,6 +398,7 @@ export async function serveMedia(req: ExpressRequest, res: ExpressResponse): Pro
   }
 }
 
+// ---------------- full folder (.zip) streaming download from Google Drive ----------------
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
   for (let i = 0; i < 256; i++) {
@@ -358,6 +421,7 @@ interface ZipJob {
   exp: number;
   zipName: string;
   folderName: string;
+  studioId?: string;
   items: { key: string; fileName: string }[];
 }
 const zipJobs = new Map<string, ZipJob>();
@@ -374,6 +438,7 @@ export function createZipDownloadUrl(opts: { zipName: string; folderName: string
     exp: nowMs + 15 * 60_000,
     zipName: cleanName(opts.zipName.replace(/\.zip$/i, ""), 120) + ".zip",
     folderName: cleanName(opts.folderName, 100),
+    studioId: driveStudioId(),
     items: validItems,
   });
   return `${config.apiUrl}/api/v1/media-zip/${token}`;
@@ -386,6 +451,7 @@ export async function serveZipArchive(req: ExpressRequest, res: ExpressResponse)
     res.status(403).json({ error: "This folder download link has expired — click Download again", code: "link_expired" });
     return;
   }
+  if (job.studioId) await primeDriveStudio(job.studioId);
 
   res.status(200);
   res.setHeader("Content-Type", "application/zip");
@@ -432,8 +498,8 @@ export async function serveZipArchive(req: ExpressRequest, res: ExpressResponse)
       const lfh = Buffer.alloc(30);
       lfh.writeUInt32LE(0x04034b50, 0);
       lfh.writeUInt16LE(20, 4);
-      lfh.writeUInt16LE(0x0808, 6);
-      lfh.writeUInt16LE(0, 8);
+      lfh.writeUInt16LE(0x0808, 6); // bit 3 (data descriptor) + bit 11 (UTF-8 filename)
+      lfh.writeUInt16LE(0, 8);      // Store (no recompression of RAW/JPEG/video)
       lfh.writeUInt16LE(dosTime, 10);
       lfh.writeUInt16LE(dosDate, 12);
       lfh.writeUInt32LE(0, 14);
@@ -552,6 +618,7 @@ function assignBatchNumbersByTime<T extends { uploadedAt?: string; batchNumber?:
     if (item.uploadedAt) {
       const ms = Date.parse(item.uploadedAt);
       if (!Number.isNaN(ms)) {
+        // If separated by more than 90 seconds from the previous file upload, treat as next upload batch (Upload #2, Upload #3, etc.)
         if (lastTimeMs !== null && ms - lastTimeMs > 90_000) {
           currentBatch += 1;
         }
@@ -563,6 +630,7 @@ function assignBatchNumbersByTime<T extends { uploadedAt?: string; batchNumber?:
   return sorted;
 }
 
+/** Hydrate legacy fileKeys (Google Drive file IDs) into full file metadata objects. */
 export async function inspectDriveFileIds(keys: string[]): Promise<DiscoveredDriveFile[]> {
   if (!storageConfigured()) return [];
   const validKeys = keys.filter((k) => DRIVE_ID.test(k) && !k.startsWith("local/") && !UPLOAD_TOKEN.test(k));
@@ -582,6 +650,7 @@ export async function inspectDriveFileIds(keys: string[]): Promise<DiscoveredDri
           driveWebUrl: f.webViewLink ?? driveWebViewUrl(f.id),
         });
       } catch {
+        // Even if metadata fetch fails, still return a playable/viewable entry so signGetUrl works
         out.push({
           key: k,
           fileName: `Photo-${idx + 1}.jpg`,
@@ -622,6 +691,7 @@ async function listFilesInFolder(folderId: string): Promise<DriveFile[]> {
   return await queryAllDriveFilesPaginated(`'${esc(folderId)}' in parents and trashed=false and mimeType!='${FOLDER}'`, 100);
 }
 
+/** Admin "Reset upload": sends the given Drive files to the Drive trash (recoverable for 30 days from Drive's Trash). Returns how many were removed. */
 export async function archiveDriveFiles(c: Ctx, target: DriveTarget, fileIds: string[], onlyEventId?: string): Promise<number> {
   void target;
   const ids = [...new Set(fileIds.filter((x) => DRIVE_ID.test(x)))];
@@ -631,8 +701,8 @@ export async function archiveDriveFiles(c: Ctx, target: DriveTarget, fileIds: st
     try {
       f = await dj<{ appProperties?: Record<string, string>; size?: string }>(`${getDriveApi()}/files/${id}?fields=appProperties,size`);
     } catch (e) {
-      if ((e as { driveStatus?: number }).driveStatus === 404) continue;
-      throw e;
+      if ((e as { driveStatus?: number }).driveStatus === 404) continue; // already gone
+      throw e; // Drive login / network problem: stop, so nothing is half-reset
     }
     if (onlyEventId && f.appProperties?.eventId && f.appProperties.eventId !== onlyEventId) continue;
     await dj(`${getDriveApi()}/files/${id}?fields=id`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ trashed: true }) });
@@ -645,6 +715,7 @@ export async function archiveDriveFiles(c: Ctx, target: DriveTarget, fileIds: st
 
 type TaggedDriveFile = DriveFile & { _sessionNumber?: number; _sessionFolderUrl?: string };
 
+/** List all files inside a crew member's event folder in Google Drive (Photos, Videos, Verification, and Upload 01/02/03 Session subfolders) with fuzzy folder & projectId discovery. */
 export async function listCrewDriveFolderFiles(
   memberName: string,
   eventLabel: string,
@@ -668,6 +739,7 @@ export async function listCrewDriveFolderFiles(
 
     if (rootId) {
       const crewFolders = await listSubfolders(rootId.id);
+      // Prioritize exact memberName match, then "Karthik Raja", then "Team", then any crew folder
       const orderedCrewFolders = [
         ...crewFolders.filter((f) => (f.name ?? "").toLowerCase() === memClean.toLowerCase()),
         ...crewFolders.filter((f) => /karthik/i.test(f.name ?? "") && (f.name ?? "").toLowerCase() !== memClean.toLowerCase()),
@@ -679,7 +751,9 @@ export async function listCrewDriveFolderFiles(
         if (seenCrewIds.has(cf.id)) continue;
         seenCrewIds.add(cf.id);
         const shootFolders = await listSubfolders(cf.id);
+        // 1. Exact match on eventLabel
         let match = shootFolders.find((sf) => (sf.name ?? "").toLowerCase() === evClean.toLowerCase());
+        // 2. Partial match on clientName + eventName
         if (!match && hints?.clientName && hints?.eventName) {
           const cLower = hints.clientName.toLowerCase();
           const eLower = hints.eventName.toLowerCase();
@@ -687,6 +761,7 @@ export async function listCrewDriveFolderFiles(
             (sf) => (sf.name ?? "").toLowerCase().includes(cLower) && (sf.name ?? "").toLowerCase().includes(eLower)
           );
         }
+        // (No looser matches: a different event of the same client, or the crew member's only other shoot, must never be mistaken for this event.)
         if (match) {
           evFolder = match;
           chosenMemName = cf.name ?? memClean;
@@ -709,6 +784,7 @@ export async function listCrewDriveFolderFiles(
 
     const dedupeDriveFiles = (rawFiles: TaggedDriveFile[], defaultType: "photo" | "video") => {
       const seen = new Map<string, DiscoveredDriveFile>();
+      // Sort oldest first so chronological batch numbers are assigned accurately
       const chronological = [...rawFiles].sort((a, b) => (a.createdTime ?? "").localeCompare(b.createdTime ?? ""));
       for (const f of chronological) {
         if (isSkippedFile(f)) continue;
@@ -739,6 +815,7 @@ export async function listCrewDriveFolderFiles(
     let rawProofs: DriveFile[] = [];
     const sessionFolders: DiscoveredSessionFolder[] = [];
 
+    // Reads files directly in Photos/ or Videos/ AND inside their Original/ (or RAW/) child folder
     const listMediaBranchFiles = async (mediaFolderId: string): Promise<DriveFile[]> => {
       const [direct, innerSubs] = await Promise.all([
         listFilesInFolder(mediaFolderId),
@@ -776,6 +853,7 @@ export async function listCrewDriveFolderFiles(
       ];
       rawProofs = prList.filter((f) => !isSkippedFile(f));
 
+      // Also scan Session subfolders ("Upload 01 – First Upload", "Upload 02 – Second Upload", "Upload 03 – Additional Upload", etc.)
       const sessSubs = subFolders.filter((s) => /^upload\s*(session\s*)?0?\d+/i.test(s.name ?? ""));
       for (const sSub of sessSubs) {
         const m = /^upload\s*(?:session\s*)?0?(\d+)/i.exec(sSub.name ?? "");
@@ -817,13 +895,14 @@ export async function listCrewDriveFolderFiles(
       sessionFolders.sort((a, b) => a.sessionNumber - b.sessionNumber);
     }
 
+    // Also search by appProperties.projectId in case files were uploaded under another folder path
     if (hints?.projectId && hints?.eventId && rawPhotos.length === 0 && rawVideos.length === 0) {
       const byProj = await queryAllDriveFilesPaginated(
         `trashed=false and mimeType!='${FOLDER}' and appProperties has { key='projectId' and value='${esc(hints.projectId)}' }`
       );
       for (const f of byProj) {
         if (isSkippedFile(f)) continue;
-        if (f.appProperties?.eventId !== hints.eventId) continue;
+        if (f.appProperties?.eventId !== hints.eventId) continue; // only files stamped with this exact event
         if (/^video\//i.test(f.mimeType ?? "") || /\.(mp4|mov|mxf|avi|mkv|m4v|mts)$/i.test(f.name ?? "")) {
           rawVideos.push(f);
         } else {
@@ -859,6 +938,7 @@ export async function listCrewDriveFolderFiles(
   }
 }
 
+/** Delete a photo/video (and its preview / low-res copy) from Drive and give the bytes back to the usage counter. */
 export async function deletePhoto(c: Ctx, key: string, sizeBytes: number, extraKeys: (string | undefined)[] = []) {
   if (!DRIVE_ID.test(key)) {
     if (sizeBytes > 0) await bumpUsage(c, -sizeBytes);
@@ -892,6 +972,7 @@ export async function checkStorageReachable(): Promise<{ ok: boolean; error?: st
   catch (e) { return { ok: false, error: e instanceof Error ? e.message : "unreachable" }; }
 }
 
+// ---------------- per-studio usage counter (stored as a doc, like everything else in this app) ----------------
 interface StorageUsageDoc { id: "usage"; usedBytes: number; limitBytes: number; lastAlertAt?: string }
 
 export async function getUsage(c: Ctx): Promise<{ usedBytes: number; limitBytes: number; pct: number }> {
@@ -900,6 +981,7 @@ export async function getUsage(c: Ctx): Promise<{ usedBytes: number; limitBytes:
   return { usedBytes, limitBytes: STORAGE_LIMIT_BYTES, pct: Math.min(100, Math.round((usedBytes / STORAGE_LIMIT_BYTES) * 1000) / 10) };
 }
 let usageLock: Promise<unknown> = Promise.resolve();
+/** Parallel uploads confirm at the same moment — queue the counter updates so none is lost. */
 function bumpUsage(c: Ctx, deltaBytes: number): Promise<void> {
   const run = usageLock.then(() => bumpUsageNow(c, deltaBytes));
   usageLock = run.catch(() => {});
@@ -910,6 +992,7 @@ async function bumpUsageNow(c: Ctx, deltaBytes: number) {
   const usedBytes = Math.max(0, (doc?.usedBytes ?? 0) + deltaBytes);
   await c.docs.put("storageUsage", { id: "usage", usedBytes, limitBytes: STORAGE_LIMIT_BYTES, lastAlertAt: doc?.lastAlertAt });
 }
+/** 80% / 95% thresholds — never auto-upgrades, just flags so the admin decides. Call after any upload. */
 export async function alertIfNeeded(c: Ctx): Promise<{ level: "ok" | "warn" | "critical"; pct: number } | null> {
   const { usedBytes, pct } = await getUsage(c);
   const level = pct >= 95 ? "critical" : pct >= 80 ? "warn" : "ok";
@@ -918,6 +1001,8 @@ export async function alertIfNeeded(c: Ctx): Promise<{ level: "ok" | "warn" | "c
   await c.docs.put("storageUsage", { id: "usage", usedBytes, limitBytes: STORAGE_LIMIT_BYTES, lastAlertAt: new Date().toISOString() });
   return { level, pct };
 }
+
+// ---------------- Studio SOP: Low-Resolution Photo Conversion & Client Gallery Drive Helpers ----------------
 
 const IMAGE_OR_PDF_EXT = /\.(jpe?g|jfif|png|webp|tiff?|avif|gif|bmp|heic|heif|cr2|cr3|nef|arw|dng|raf|rw2|orf|pef|srw|pdf)$/i;
 const IMAGE_OR_PDF_MIME = /^(image\/|application\/pdf$)/i;
@@ -932,6 +1017,7 @@ export interface DriveSourceFile {
   isPdf: boolean;
 }
 
+/** Extract a clean Google Drive Folder/File ID from a Drive URL or raw ID. */
 export function extractDriveFolderId(urlOrId?: string): string | undefined {
   if (!urlOrId) return undefined;
   const s = urlOrId.trim();
@@ -951,6 +1037,7 @@ function toDriveSourceFile(f: DriveFile): DriveSourceFile | null {
   if (role === "thumb" || role === "lowres" || role === "archived" || f.appProperties?.archived === "1") return null;
   const name = f.name ?? f.id;
   const mime = f.mimeType ?? "image/jpeg";
+  // Exclude video files
   if (/^video\//i.test(mime) || /\.(mp4|mov|mxf|avi|mkv|m4v|mts|webm|3gp|r3d|braw)$/i.test(name)) return null;
   const isPdf = /^application\/pdf$/i.test(mime) || /\.pdf$/i.test(name);
   const isImg = /^image\//i.test(mime) || IMAGE_OR_PDF_EXT.test(name);
@@ -976,6 +1063,11 @@ export interface SiblingLowResFolderInfo {
   thumbsFolderId?: string;
 }
 
+/**
+ * Resolve and ensure the sibling `Low-Resolution` folder directly alongside an original file's `Original` folder
+ * (e.g. `<Crew>/<Shoot>/Upload 01 – First Upload/Photos/Original` -> `<Crew>/<Shoot>/Upload 01 – First Upload/Photos/Low-Resolution`).
+ * Guarantees converted Low-Res files always appear right inside the same Google Drive tree where the crew uploaded!
+ */
 export async function resolveSiblingLowResFolderForFile(
   origFileId: string,
   mediaType: "photo" | "video",
@@ -989,6 +1081,10 @@ export async function resolveSiblingLowResFolderForFile(
   });
 }
 
+/**
+ * Resolve and ensure the sibling `Low-Resolution` folder starting from an original parent folder ID
+ * (`Original`, `Photos`/`Videos`, `Upload XX`, or shoot root folder).
+ */
 export async function resolveSiblingLowResFromParentFolder(
   folderIdOrUrl: string,
   mediaType: "photo" | "video",
@@ -1003,6 +1099,7 @@ export async function resolveSiblingLowResFromParentFolder(
     }
     const branchLabel = mediaType === "video" ? "Videos" : "Photos";
 
+    // If caller passed a shoot root folder that contains `Upload 01...` session folders, descend into the latest session folder
     const startName = (pFolder.name ?? "").trim();
     if (!/^(original|raw)s?$/i.test(startName) && !/^(photos?|videos?)$/i.test(startName) && !/^upload\s*(session\s*)?0?\d+/i.test(startName)) {
       const subs = await listSubfolders(pFolder.id);
@@ -1022,12 +1119,14 @@ export async function resolveSiblingLowResFromParentFolder(
     let originalFolderUrl: string;
 
     if (/^(original|raw)s?$/i.test(pName) && pFolder.parents?.[0]) {
+      // Crew structure: .../Photos/Original -> sibling .../Photos/Low-Resolution
       mediaFolderId = pFolder.parents[0];
       const mediaMeta = await getFile(mediaFolderId);
       mediaFolderUrl = mediaMeta.webViewLink ?? `https://drive.google.com/drive/folders/${mediaFolderId}`;
       originalFolderId = pFolder.id;
       originalFolderUrl = pFolder.webViewLink ?? `https://drive.google.com/drive/folders/${pFolder.id}`;
     } else if (/^(photos?|videos?)$/i.test(pName)) {
+      // Legacy crew structure: .../Photos -> Original (if exists) & sibling .../Photos/Low-Resolution
       mediaFolderId = pFolder.id;
       mediaFolderUrl = pFolder.webViewLink ?? `https://drive.google.com/drive/folders/${pFolder.id}`;
       const subs = await listSubfolders(mediaFolderId);
@@ -1035,6 +1134,7 @@ export async function resolveSiblingLowResFromParentFolder(
       originalFolderId = origSub?.id ?? mediaFolderId;
       originalFolderUrl = origSub?.webViewLink ?? `https://drive.google.com/drive/folders/${originalFolderId}`;
     } else {
+      // Session or shoot folder: ensure <Photos|Videos>/Original and <Photos|Videos>/Low-Resolution
       mediaFolderId = await childFolder(pFolder.id, branchLabel);
       const mediaMeta = await getFile(mediaFolderId);
       mediaFolderUrl = mediaMeta.webViewLink ?? `https://drive.google.com/drive/folders/${mediaFolderId}`;
@@ -1047,6 +1147,7 @@ export async function resolveSiblingLowResFromParentFolder(
     const lrMeta = await getFile(lowresFolderId);
     const lowresFolderUrl = lrMeta.webViewLink ?? `https://drive.google.com/drive/folders/${lowresFolderId}`;
 
+    // Keep Selected & Important sibling folders ready alongside Original & Low-Resolution
     await childFolder(mediaFolderId, "Selected").catch(() => undefined);
     await childFolder(mediaFolderId, "Important").catch(() => undefined);
 
@@ -1067,6 +1168,7 @@ export async function resolveSiblingLowResFromParentFolder(
   });
 }
 
+/** Check if a Drive file exists, is not trashed, and (optionally) lives inside `expectedParentId`. */
 export async function isDriveFileInFolder(fileId?: string | null, expectedParentId?: string | null): Promise<boolean> {
   if (!fileId || !DRIVE_ID.test(fileId)) return false;
   try {
@@ -1081,6 +1183,15 @@ export async function isDriveFileInFolder(fileId?: string | null, expectedParent
   }
 }
 
+/**
+ * Retrieve all supported original image & PDF files for a project using full Google Drive pagination.
+ * Supports:
+ *  1) All explicit folderUrls / folderIdOrUrl (recursively walks Upload 01..N, Photos, Original, RAW, etc. across all pages)
+ *  2) Crew shoot folders in Drive (All Projects / <Crew> / <Date · Client · Event> / ...)
+ *  3) Project folder in Drive (All Projects / <YYYY-MM Client> / Photos)
+ *  4) Files tagged with appProperties.projectId
+ *  5) Explicit fileKeys from handover records
+ */
 export async function listAllOriginalPhotosForProject(
   c: Ctx,
   opts: {
@@ -1115,6 +1226,7 @@ export async function listAllOriginalPhotosForProject(
   let originalFolderId = candidateFolderIds[0];
   let originalFolderUrl: string | undefined;
 
+  // If Admin explicitly selected specific photos (`selectedOnly: true`), only hydrate those exact fileKeys!
   if (opts.selectedOnly && opts.fileKeys && opts.fileKeys.length > 0) {
     const validKeys = opts.fileKeys.filter((k) => DRIVE_ID.test(k) && !k.startsWith("local/") && !UPLOAD_TOKEN.test(k));
     await Promise.all(
@@ -1130,6 +1242,7 @@ export async function listAllOriginalPhotosForProject(
             }
           }
         } catch {
+          // ignore unreachable key
         }
       })
     );
@@ -1163,6 +1276,7 @@ export async function listAllOriginalPhotosForProject(
     }
   };
 
+  // 1. Scan ALL provided folder IDs / URLs (e.g. event folders + Upload 01 / Upload 02 session folders across all crew)
   for (const fid of candidateFolderIds) {
     try {
       const folderMeta = await getFile(fid);
@@ -1181,9 +1295,12 @@ export async function listAllOriginalPhotosForProject(
         }
       }
     } catch {
+      // continue scanning other folders
     }
   }
 
+  // 2. Also discover via Crew Shoot Folders in Google Drive ("All Projects / <Crew> / <Date · Client · Event> / ...")
+  // so photos dropped directly into Drive or uploaded by co-assigned crew members are never missed.
   if (!opts.folderIdOrUrl || byId.size === 0 || candidateFolderIds.length > 0) {
     try {
       const root = await findOne(`mimeType='${FOLDER}' and trashed=false and name='All Projects' and '${esc(getRootParent() || "root")}' in parents`);
@@ -1221,9 +1338,11 @@ export async function listAllOriginalPhotosForProject(
         }
       }
     } catch {
+      // ignore Drive root scan errors if explicit folders already succeeded
     }
   }
 
+  // 3. Query by appProperties.projectId across all pages so tagged uploads are never missed
   if (opts.projectId) {
     try {
       const eventClause = opts.eventId
@@ -1244,9 +1363,11 @@ export async function listAllOriginalPhotosForProject(
         }
       }
     } catch {
+      // ignore query fallback error
     }
   }
 
+  // 4. Hydrate any explicit fileKeys from handover records
   if (opts.fileKeys?.length) {
     const validKeys = opts.fileKeys.filter((k) => DRIVE_ID.test(k) && !k.startsWith("local/") && !UPLOAD_TOKEN.test(k) && !byId.has(k));
     await Promise.all(
@@ -1262,6 +1383,7 @@ export async function listAllOriginalPhotosForProject(
             }
           }
         } catch {
+          // ignore unreachable key
         }
       })
     );
@@ -1271,6 +1393,10 @@ export async function listAllOriginalPhotosForProject(
   return { originalFolderId, originalFolderUrl, files };
 }
 
+/**
+ * Find or create the "Low Resolution" folder inside the project's Google Drive folder (and optional "Thumbnails" subfolder).
+ * Never creates duplicates; verifies folder metadata in Google Drive.
+ */
 export async function ensureLowResolutionFolders(
   c: Ctx,
   projectId: string,
@@ -1287,6 +1413,7 @@ export async function ensureLowResolutionFolders(
     try {
       projFolderId = await projectFolder(c, projectId);
     } catch {
+      // If project doc doesn't exist in d_projects yet, create project folder using clientName
       const rootId = await rootFolder();
       const label = cleanName(`${new Date().toISOString().slice(0, 7)} ${clientName || projectId}`);
       const existing = await findOne(
@@ -1336,6 +1463,26 @@ export interface FunctionDriveFolderTree {
   videosSelectedFolderId?: string;
 }
 
+/**
+ * Mandatory Function-wise Google Drive Sibling Folder Structure (Spec Section 5):
+ * Project Name/
+ * └── <Function>/ (e.g. Reception, Wedding, Engagement, Muhurtham)
+ *     ├── Photos/
+ *     │   ├── Original/
+ *     │   ├── Low-Resolution/
+ *     │   ├── Selected/  (optional)
+ *     │   └── Important/ (optional)
+ *     └── Videos/
+ *         ├── Original/
+ *         ├── Low-Resolution/
+ *         └── Selected/  (optional)
+ *
+ * Rules:
+ * - Photos/Original and Photos/Low-Resolution are direct sibling children of Photos/
+ * - Videos/Original and Videos/Low-Resolution are direct sibling children of Videos/
+ * - Never creates Low-Resolution inside Original
+ * - Never mixes photos & videos or different functions
+ */
 export async function ensureFunctionDriveFolders(
   c: Ctx,
   opts: {
@@ -1367,6 +1514,7 @@ export async function ensureFunctionDriveFolders(
     const fnMeta = await getFile(functionFolderId);
     const functionFolderUrl = fnMeta.webViewLink ?? `https://drive.google.com/drive/folders/${functionFolderId}`;
 
+    // Photos branch: Photos -> Original & Low-Resolution (sibling children of Photos)
     const photosFolderId = await childFolder(functionFolderId, "Photos");
     const photosMeta = await getFile(photosFolderId);
     const photosFolderUrl = photosMeta.webViewLink ?? `https://drive.google.com/drive/folders/${photosFolderId}`;
@@ -1391,6 +1539,7 @@ export async function ensureFunctionDriveFolders(
       photosImportantFolderId = await childFolder(photosFolderId, "Important");
     }
 
+    // Videos branch: Videos -> Original & Low-Resolution (sibling children of Videos)
     const videosFolderId = await childFolder(functionFolderId, "Videos");
     const videosMeta = await getFile(videosFolderId);
     const videosFolderUrl = videosMeta.webViewLink ?? `https://drive.google.com/drive/folders/${videosFolderId}`;
@@ -1453,6 +1602,9 @@ function toDriveVideoSourceFile(f: DriveFile): DriveSourceFile | null {
   };
 }
 
+/**
+ * Retrieve all supported original video files for a project/function using full Google Drive pagination.
+ */
 export async function listAllOriginalVideosForProject(
   c: Ctx,
   opts: {
@@ -1502,6 +1654,7 @@ export async function listAllOriginalVideosForProject(
             }
           }
         } catch {
+          // ignore unreachable key
         }
       })
     );
@@ -1549,6 +1702,7 @@ export async function listAllOriginalVideosForProject(
         if (sf) byId.set(sf.id, sf);
       }
     } catch {
+      // continue scanning
     }
   }
 
@@ -1567,6 +1721,7 @@ export async function listAllOriginalVideosForProject(
             }
           }
         } catch {
+          // ignore
         }
       })
     );
@@ -1576,6 +1731,7 @@ export async function listAllOriginalVideosForProject(
   return { originalFolderId, originalFolderUrl, files };
 }
 
+/** Verify a Google Drive folder exists and return its verified webViewLink. */
 export async function verifyAndGetDriveFolderUrl(folderId: string): Promise<{ id: string; name: string; url: string }> {
   if (!storageConfigured()) throw badRequest("Google Drive is not configured");
   if (!DRIVE_ID.test(folderId)) throw badRequest("Invalid Google Drive folder ID");
@@ -1598,6 +1754,7 @@ export async function uploadBufferToDriveFolder(
   bytes: Buffer,
   props: Record<string, string>
 ): Promise<string> {
+  // Avoid creating duplicate Low-Res / Thumb files in the same folder when re-converting
   const existing = await findOne(
     `trashed=false and mimeType!='${FOLDER}' and '${esc(parentId)}' in parents and name='${esc(name)}'`
   ).catch(() => undefined);
@@ -1618,4 +1775,5 @@ export async function uploadBufferToDriveFolder(
   }
   return await uploadSmall(parentId, name, mime, bytes, props);
 }
+
 

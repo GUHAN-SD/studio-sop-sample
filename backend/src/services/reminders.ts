@@ -1,3 +1,4 @@
+// WhatsApp reminders — the owner's screens: rules (which days, what time), connection settings, message queue, test send.
 import { z } from "zod";
 import type { Project } from "../domain/types.js";
 import { hasFeature } from "../domain/plans.js";
@@ -63,6 +64,7 @@ export async function testSend(c: Ctx, raw: unknown) {
   const r = await wa.sendTest(c.studio.id, to);
   return { ok: r.ok, mode: r.mode, error: r.error, text: r.text };
 }
+/** Rebuild the whole reminder queue from the projects (use after changing rules, or when connecting WhatsApp for the first time). */
 export async function resyncAll(c: Ctx) {
   ownerOnly(c);
   let n = 0;

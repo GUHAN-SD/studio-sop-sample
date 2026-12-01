@@ -1,3 +1,5 @@
+// Chapter 13: final payment before printing, print orders, digital links, hard-copy hand-over, completion + P&L lock.
+// Same rules as the frontend store (src/lib/store.ts), enforced on the server.
 import { z } from "zod";
 import type { PrintOrder, Project } from "../domain/types.js";
 import { isHardDeliverable, payLinkOf, projectMoney } from "../domain/rules.js";
@@ -9,6 +11,7 @@ import { nowIso, today } from "../lib/clock.js";
 import { rupee } from "../lib/dates.js";
 import { getProject, log, message, patchProject, snapshot, type Ctx } from "./ctx.js";
 
+/** Every deliverable Delivered and balance ₹0 → Completed, P&L locked (Ch 13.3). Returns true when it completed the project. */
 export async function tryComplete(c: Ctx, projectId: string): Promise<boolean> {
   const p = await c.docs.get<Project>("projects", projectId);
   if (!p || p.state !== "active" || !p.deliverables.length) return false;
@@ -23,6 +26,7 @@ const lists = (p: Project) => ({
   digital: p.deliverables.filter((d) => !isHardDeliverable(d)).map((d) => d.name),
 });
 
+/** 13.1 — message to the client: balance + what is delivered digitally / as hard copy + payment link. */
 export async function sendFinalPayment(c: Ctx, projectId: string) {
   const p = await getProject(c, projectId);
   const snap = await snapshot(c);
@@ -40,6 +44,7 @@ export async function sendFinalPayment(c: Ctx, projectId: string) {
   return { project: next, message: msg };
 }
 
+/** Printing unlocks only after the balance is ₹0 AND the studio confirms it received the money. */
 export async function confirmFinalPayment(c: Ctx, projectId: string) {
   const p = await getProject(c, projectId);
   const m = projectMoney(await snapshot(c), p);
@@ -49,6 +54,7 @@ export async function confirmFinalPayment(c: Ctx, projectId: string) {
   return next;
 }
 
+// ---------- print orders (13.2) ----------
 export const PrintOrderInput = z.object({
   vendor: z.string().trim().max(80).optional(),
   items: z.array(z.object({ id: zId.optional(), name: z.string().trim().min(1).max(120), config: z.string().trim().max(200).optional() })).max(50).optional(),
@@ -101,6 +107,7 @@ export async function sendToPrint(c: Ctx, orderId: string) {
   return next;
 }
 
+// ---------- delivery (13.3) ----------
 export async function setDeliverableLink(c: Ctx, projectId: string, deliverableId: string, link: string) {
   const l = link.trim();
   if (l && !/^https:\/\/(drive|docs)\.google\.com\/\S+$/.test(l)) throw badRequest("Paste a Google Drive link");
@@ -131,6 +138,7 @@ export async function handOver(c: Ctx, projectId: string, deliverableId: string,
   return { completed, project: await getProject(c, projectId) };
 }
 
+/** Only the owner can reopen a Completed project; its P&L unlocks. */
 export async function reopenCompleted(c: Ctx, projectId: string) {
   if (c.user.role !== "owner") throw forbidden("Only the owner can reopen a completed project");
   const p = await getProject(c, projectId);

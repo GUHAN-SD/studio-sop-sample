@@ -1,3 +1,5 @@
+// SaaS plans: a studio pays for whole months; features unlock only for the months paid.
+// Gateway: Razorpay when RAZORPAY_KEY_ID/SECRET are set, otherwise a built-in test gateway (development only).
 import crypto from "node:crypto";
 import { z } from "zod";
 import type { Plan, PlanPurchase } from "../domain/types.js";
@@ -62,6 +64,7 @@ export async function createOrder(c: Ctx, raw: unknown, fetcher: typeof fetch = 
   return { orderId: id, gateway, gatewayOrderId, keyId: gateway === "razorpay" ? config.razorpayKeyId : undefined, currency: "INR", ...q, plan: plan.name, months };
 }
 
+/** Client sends back Razorpay's payment id + signature after checkout. We trust only the HMAC, never the browser's word. */
 export async function verifyPayment(c: Ctx, raw: unknown) {
   ownerOnly(c);
   const x = parse(z.object({ orderId: z.string(), paymentId: z.string().min(5).max(80), signature: z.string().min(10).max(200) }), raw);
@@ -72,6 +75,7 @@ export async function verifyPayment(c: Ctx, raw: unknown) {
   if (!safeEqual(want, x.signature)) throw badRequest("Payment could not be verified");
   return await completeOrder(o.id, x.paymentId);
 }
+/** Development only: pretend the customer paid. */
 export async function testPay(c: Ctx, orderId: string) {
   ownerOnly(c);
   if (config.isProd || gatewayName() !== "test") throw forbidden("Test payments are disabled");
@@ -80,11 +84,12 @@ export async function testPay(c: Ctx, orderId: string) {
   return await completeOrder(o.id, `pay_test_${crypto.randomBytes(5).toString("hex")}`);
 }
 
+/** Idempotent: calling twice (browser + webhook) gives one purchase. */
 export async function completeOrder(orderId: string, paymentId: string): Promise<PlanPurchase> {
   const first = await row<OrderRow>("SELECT * FROM plan_orders WHERE id = ?", orderId);
   if (!first) throw notFound("Order not found");
   return await withStudio(first.studio_id, async () => {
-    await run("SELECT pg_advisory_xact_lock(hashtext('invoice-seq'))");
+    await run("SELECT pg_advisory_xact_lock(hashtext('invoice-seq'))"); // invoice numbers never repeat
     const o = await row<OrderRow>("SELECT * FROM plan_orders WHERE id = ?", orderId);
     if (!o) throw notFound("Order not found");
     const already = await row<PurchaseRow>("SELECT * FROM plan_purchases WHERE payment_id = ?", o.payment_id ?? paymentId);
@@ -93,6 +98,7 @@ export async function completeOrder(orderId: string, paymentId: string): Promise
     const plan = (await listPlans()).find((p) => p.id === o.plan_id);
     if (!studio || !plan) throw notFound("Studio or plan not found");
     const status = planStatus(studio);
+    // renewing the same plan early continues after the current end; anything else starts today
     const starts = status === "active" && studio.planId === plan.id ? addDays(studio.ends, 1) : today();
     const ends = monthEnd(starts, o.months);
     const n = ((await row<{ n: number }>("SELECT COUNT(*) n FROM plan_purchases"))?.n ?? 0) + 1;
@@ -105,6 +111,7 @@ export async function completeOrder(orderId: string, paymentId: string): Promise
   });
 }
 
+/** Razorpay → us. Signature is over the raw body. Returns true when it did something. */
 export async function razorpayWebhook(rawBody: string, signature: string | undefined) {
   if (!config.razorpayWebhookSecret) throw forbidden("Webhook is not configured");
   const want = crypto.createHmac("sha256", config.razorpayWebhookSecret).update(rawBody).digest("hex");

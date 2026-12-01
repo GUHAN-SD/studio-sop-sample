@@ -5,9 +5,10 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   LayoutGrid,
   Users,
-  UserCheck,
   FolderKanban,
+  Kanban,
   CalendarDays,
+  Clapperboard,
   Film,
   Wallet,
   Settings,
@@ -160,6 +161,7 @@ function CloudboardSidebar({
   const [searchQuery, setSearchQuery] = React.useState("");
   const searchInputRef = React.useRef<HTMLInputElement>(null);
 
+  // Support Cmd+K / Ctrl+K to focus sidebar search
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
@@ -182,6 +184,15 @@ function CloudboardSidebar({
   const unreadCount = s.notifications.filter((n) => !n.read).length;
 
   const folderGroups: FolderGroup[] = React.useMemo(() => {
+    // Exact Studio CRM order:
+    // 1. Dashboard (top pill)
+    // 2. Leads & Sales
+    // 3. Project Management
+    // 4. Production
+    // 5. Post-Production
+    // 6. Finance
+    // 7. Settings
+    // 8. Recent Activity (last)
     const all: FolderGroup[] = [
       {
         id: "leads_sales",
@@ -191,8 +202,8 @@ function CloudboardSidebar({
         badge: newLeadsCount || undefined,
         children: [
           { href: "/lead-list", label: "Leads", badge: newLeadsCount || undefined },
-          { href: "/clients", label: "Clients" },
-          { href: "/sales-reports", label: "Report" },
+          { href: "/proposals", label: "Proposals" },
+          { href: "/sales-reports", label: "Lead Reports" },
         ],
       },
       {
@@ -200,18 +211,25 @@ function CloudboardSidebar({
         label: "Project Management",
         href: "/projects",
         badge: activeBookingsCount || undefined,
-        children: [
-          { href: "/projects", label: "Projects", badge: activeBookingsCount || undefined },
-          { href: "/task-manager", label: "Task Manager", badge: openTasksCount || undefined },
-        ],
+      },
+      {
+        id: "project_board",
+        label: "Project",
+        href: "/project-board",
+        badge: activeBookingsCount || undefined,
+      },
+      {
+        id: "scheduler",
+        label: "Scheduler",
+        href: "/calendar",
       },
       {
         id: "production",
         label: "Production",
-        href: "/calendar",
-        badge: pendingHandoversCount || undefined,
+        href: "/task-manager",
+        badge: (openTasksCount + pendingHandoversCount) || undefined,
         children: [
-          { href: "/calendar", label: "Calendar" },
+          { href: "/task-manager", label: "Task Manager", badge: openTasksCount || undefined },
           {
             href: "/handover",
             label: "Data Handover",
@@ -313,6 +331,7 @@ function CloudboardSidebar({
       )
     );
 
+  // Outer Light Icon Rail items in exact 1 -> 6 order (+ Settings at bottom)
   const railItems = [
     {
       id: "rail-dashboard",
@@ -334,27 +353,35 @@ function CloudboardSidebar({
       show: true,
     },
     {
-      id: "rail-clients",
-      href: "/clients",
-      label: "Clients",
-      icon: UserCheck,
-      active: pathname.startsWith("/clients"),
-      show: true,
-    },
-    {
       id: "rail-projects",
       href: "/projects",
       label: "Project Management",
       icon: FolderKanban,
-      active: ["/projects", "/task-manager"].some((p) => pathname.startsWith(p)),
+      active: pathname.startsWith("/projects"),
+      show: !isLeadManager,
+    },
+    {
+      id: "rail-project-board",
+      href: "/project-board",
+      label: "Project",
+      icon: Kanban,
+      active: pathname.startsWith("/project-board"),
+      show: !isLeadManager,
+    },
+    {
+      id: "rail-scheduler",
+      href: "/calendar",
+      label: "Scheduler",
+      icon: CalendarDays,
+      active: pathname.startsWith("/calendar"),
       show: !isLeadManager,
     },
     {
       id: "rail-production",
-      href: "/calendar",
+      href: "/task-manager",
       label: "Production",
-      icon: CalendarDays,
-      active: ["/calendar", "/handover"].some((p) =>
+      icon: Clapperboard,
+      active: ["/task-manager", "/handover"].some((p) =>
         pathname.startsWith(p)
       ),
       badgeDot: pendingHandoversCount > 0,
@@ -429,7 +456,6 @@ function CloudboardSidebar({
   }, [s.activities, s.brand.name, s.members, s.notifications]);
 
   const activeHeaderTitle = React.useMemo(() => {
-    if (pathname.startsWith("/clients")) return "Clients";
     if (
       pathname.startsWith("/lead-list") ||
       pathname.startsWith("/proposals") ||
@@ -437,9 +463,13 @@ function CloudboardSidebar({
       pathname.startsWith("/funnel")
     )
       return "Leads & Sales";
-    if (["/projects", "/task-manager"].some((p) => pathname.startsWith(p)))
+    if (pathname.startsWith("/projects"))
       return "Project Management";
-    if (["/handover", "/calendar"].some((p) => pathname.startsWith(p)))
+    if (pathname.startsWith("/project-board"))
+      return "Project";
+    if (pathname.startsWith("/calendar"))
+      return "Scheduler";
+    if (["/handover", "/task-manager"].some((p) => pathname.startsWith(p)))
       return "Production";
     if (
       [
@@ -463,8 +493,10 @@ function CloudboardSidebar({
 
   return (
     <div className="flex h-full select-none bg-[#140905]">
+      {/* ==================== ZONE 1: DEEP ESPRESSO OUTER ICON RAIL (#140905) ==================== */}
       <div className="flex w-[66px] shrink-0 flex-col items-center justify-between border-r border-[#2E1A10] bg-gradient-to-b from-[#1C0D06] via-[#140905] to-[#120804] py-4">
         <div className="flex w-full flex-col items-center gap-2.5">
+          {/* Studio Brand Mark on Dark Espresso Rail */}
           <Link
             href="/dashboard"
             onClick={onNavigate}
@@ -476,6 +508,7 @@ function CloudboardSidebar({
 
           <div className="h-[1px] w-7 bg-[#2E1A10]" />
 
+          {/* Module Rail Icons (Active = Light Warm Sand #E7D6C1 Rounded Square) */}
           {railItems.map((item) => {
             const Icon = item.icon;
             return (
@@ -506,6 +539,7 @@ function CloudboardSidebar({
             );
           })}
 
+          {/* Notification Bell in Espresso Rail */}
           <button
             type="button"
             onClick={onBell}
@@ -518,6 +552,7 @@ function CloudboardSidebar({
             )}
           </button>
 
+          {/* Light Sand "+" Create Button */}
           <Link
             href={isLeadManager ? "/lead-list" : "/projects/new"}
             onClick={onNavigate}
@@ -528,6 +563,7 @@ function CloudboardSidebar({
           </Link>
         </div>
 
+        {/* Bottom Theme Mode / Settings / Expand / Logout on Espresso Rail */}
         <div className="flex flex-col items-center gap-2">
           <ThemeModeToggle variant="rail" />
           {collapsed && onToggleCollapse && (
@@ -565,11 +601,14 @@ function CloudboardSidebar({
         </div>
       </div>
 
+      {/* ==================== ZONE 2: DARK ESPRESSO SIDEBAR (#1C0D06) + LIGHT CREAM ACCENTS (#E7D6C1) ==================== */}
       {!collapsed && (
         <div className="relative flex w-[254px] shrink-0 flex-col overflow-hidden bg-gradient-to-b from-[#20110C] via-[#1C0D06] to-[#190C04] px-4 py-4 text-[#FAF6F0] shadow-[0_20px_50px_-15px_rgba(20,9,5,0.65)]">
+          {/* Subtle Warm Sand Glow */}
           <div className="pointer-events-none absolute -left-10 top-10 h-48 w-48 rounded-full bg-[#E7D6C1]/10 blur-3xl" />
           <div className="pointer-events-none absolute -right-12 bottom-16 h-44 w-44 rounded-full bg-[#C48A5A]/8 blur-3xl" />
 
+          {/* Top Header: Circular "<<" Collapse + Bold Title + Settings */}
           <div className="relative z-10 mb-3.5 flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2.5">
               {onToggleCollapse && (
@@ -615,6 +654,7 @@ function CloudboardSidebar({
             )}
           </div>
 
+          {/* Search Bar */}
           <div className="relative z-10 mb-4 flex items-center gap-2 border-b border-[#321C0F] pb-3">
             <Search size={14} className="shrink-0 text-[#A89285]" />
             <input
@@ -639,7 +679,9 @@ function CloudboardSidebar({
             )}
           </div>
 
+          {/* Scrollable Navigation Tree */}
           <div className="scrollbar-thin relative z-10 flex-1 space-y-4 overflow-y-auto pr-0.5">
+            {/* 1. Dashboard Primary Light Sand Pill */}
             <div>
               <Link
                 href="/dashboard"
@@ -659,6 +701,7 @@ function CloudboardSidebar({
               </Link>
             </div>
 
+            {/* Studio Modules Header + Pencil */}
             <div>
               <div className="mb-2 flex items-center justify-between px-1">
                 <span className="truncate text-[11.5px] font-medium text-[#A89285]">
@@ -677,6 +720,7 @@ function CloudboardSidebar({
                 </button>
               </div>
 
+              {/* 2 -> 8 Collapsible Folder Hierarchy */}
               <div className="space-y-1">
                 {filteredGroups.map((group) => {
                   const hasChildren = Boolean(group.children?.length);
@@ -932,6 +976,7 @@ function CloudboardSidebar({
               </div>
             </div>
 
+            {/* "+ New Booking" Pill Button */}
             <div className="pt-1">
               <Link
                 href={isLeadManager ? "/lead-list" : "/projects/new"}
@@ -946,6 +991,7 @@ function CloudboardSidebar({
             </div>
           </div>
 
+          {/* Bottom Notifications Card */}
           <div className="relative z-10 mt-4 rounded-[22px] border border-[#45342C]/70 bg-gradient-to-br from-[#321C0F] via-[#27150B] to-[#1C0D06] p-3">
             <div className="mb-2 flex items-center justify-between">
               <div className="flex items-center gap-1.5">
@@ -1052,27 +1098,35 @@ function FloatingIconSidebar({
       show: true,
     },
     {
-      id: "clients",
-      href: "/clients",
-      label: "Clients",
-      icon: UserCheck,
-      active: pathname.startsWith("/clients"),
-      show: true,
-    },
-    {
       id: "projects",
       href: "/projects",
       label: "Project Management",
       icon: FolderKanban,
-      active: ["/projects", "/task-manager"].some((p) => pathname.startsWith(p)),
+      active: pathname.startsWith("/projects"),
+      show: !isLeadManager,
+    },
+    {
+      id: "project-board",
+      href: "/project-board",
+      label: "Project",
+      icon: Kanban,
+      active: pathname.startsWith("/project-board"),
+      show: !isLeadManager,
+    },
+    {
+      id: "scheduler",
+      href: "/calendar",
+      label: "Scheduler",
+      icon: CalendarDays,
+      active: pathname.startsWith("/calendar"),
       show: !isLeadManager,
     },
     {
       id: "production",
-      href: "/calendar",
+      href: "/task-manager",
       label: "Production",
-      icon: CalendarDays,
-      active: ["/calendar", "/handover"].some((p) =>
+      icon: Clapperboard,
+      active: ["/task-manager", "/handover"].some((p) =>
         pathname.startsWith(p)
       ),
       badgeDot: pendingHandoversCount > 0,
@@ -1131,6 +1185,7 @@ function FloatingIconSidebar({
             : "w-[60px] items-center rounded-full px-1.5"
         )}
       >
+        {/* Top Menu Expand / Collapse Button */}
         <div
           className={cn(
             "flex items-center",
@@ -1278,13 +1333,12 @@ function FloatingBottomDock({ expanded }: { expanded: boolean }) {
   type DockItem = { label: string; href: string; active: boolean };
 
   const dockItems: DockItem[] = React.useMemo(() => {
-    const onLeads = ["/lead-list", "/clients", "/proposals", "/funnel", "/sales-reports"].some(
+    const onLeads = ["/lead-list", "/proposals", "/funnel", "/sales-reports"].some(
       (p) => pathname.startsWith(p)
     );
-    const onProjects = ["/projects", "/task-manager"].some((p) =>
-      pathname.startsWith(p)
-    );
-    const onProduction = ["/calendar", "/handover"].some((p) =>
+    const onProjects = pathname.startsWith("/projects") || pathname.startsWith("/project-board");
+    const onScheduler = pathname.startsWith("/calendar");
+    const onProduction = ["/task-manager", "/handover"].some((p) =>
       pathname.startsWith(p)
     );
     const onPost = pathname.startsWith("/post-production");
@@ -1306,23 +1360,26 @@ function FloatingBottomDock({ expanded }: { expanded: boolean }) {
       return [
         { label: "Overview", href: "/dashboard", active: pathname === "/dashboard" },
         { label: "All Leads", href: "/lead-list", active: pathname.startsWith("/lead-list") },
-        {
-          label: "Report",
-          href: "/sales-reports",
-          active: pathname.startsWith("/sales-reports") || pathname.startsWith("/proposals"),
-        },
+        { label: "Proposals", href: "/proposals", active: pathname.startsWith("/proposals") },
+        { label: "Lead Reports", href: "/sales-reports", active: pathname.startsWith("/sales-reports") },
       ];
     }
     if (onProjects) {
       return [
         { label: "Projects", href: "/projects", active: pathname.startsWith("/projects") },
-        { label: "Tasks", href: "/task-manager", active: pathname.startsWith("/task-manager") },
+        { label: "Project Board", href: "/project-board", active: pathname.startsWith("/project-board") },
+      ];
+    }
+    if (onScheduler) {
+      return [
+        { label: "Overview", href: "/dashboard", active: pathname === "/dashboard" },
+        { label: "Scheduler", href: "/calendar", active: pathname.startsWith("/calendar") },
       ];
     }
     if (onProduction) {
       return [
         { label: "Overview", href: "/dashboard", active: pathname === "/dashboard" },
-        { label: "Calendar", href: "/calendar", active: pathname.startsWith("/calendar") },
+        { label: "Tasks", href: "/task-manager", active: pathname.startsWith("/task-manager") },
         { label: "Handover", href: "/handover", active: pathname.startsWith("/handover") },
       ];
     }
@@ -1426,11 +1483,11 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
     pathname === "/dashboard" ||
     [
       "/lead-list",
-      "/clients",
       "/proposals",
       "/sales-reports",
       "/funnel",
       "/projects",
+      "/project-board",
       "/event-manager",
       "/task-manager",
       "/team",
@@ -1476,6 +1533,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
     <div className={cn(isOmniRoute ? "omni-surface" : "mint-surface", "flex min-h-screen")}>
       <ThemeBootstrapper />
 
+      {/* Desktop Left Floating Pill Icon Sidebar (expandable via top Menu button) */}
       <React.Suspense fallback={null}>
         <FloatingIconSidebar
           expanded={sidebarExpanded}
@@ -1484,6 +1542,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
         />
       </React.Suspense>
 
+      {/* Mobile Drawer Sidebar */}
       {mobile && (
         <div
           className="fixed inset-0 z-50 bg-[#1C0D06]/55 backdrop-blur-xs lg:hidden"
@@ -1507,6 +1566,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
         </div>
       )}
 
+      {/* Main Content Area — Full Omni or Warm Cream with left clearance for floating pill */}
       <div
         className={cn(
           isOmniRoute ? "omni-surface" : "mint-surface",
@@ -1551,8 +1611,8 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
           <main
             className={cn(
               isCloudboardSurface
-                ? "min-h-screen w-full pb-8"
-                : "min-h-screen w-full px-4 py-6 pb-8 sm:px-6 lg:px-8 lg:py-7 lg:pb-8"
+                ? "min-h-screen w-full pb-10"
+                : "min-h-screen w-full px-4 py-6 pb-10 sm:px-6 lg:px-8 lg:py-7 lg:pb-10"
             )}
           >
             <PlanGate>{children}</PlanGate>
@@ -1565,6 +1625,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   );
 }
 
+/** Locks the app when the plan has ended (or a page needs a higher plan). Billing and Settings always stay open. */
 function PlanGate({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const role = useStore((s) => s.session.role);

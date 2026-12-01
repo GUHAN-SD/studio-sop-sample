@@ -8,6 +8,7 @@ import type { AuthReq } from "./util.js";
 
 export const bearer = (req: Request) => { const a = req.headers.authorization; return a?.startsWith("Bearer ") ? a.slice(7).trim() : undefined; };
 
+/** Signed-in studio user. */
 async function authnAsync(req: Request, next: NextFunction) {
   try {
     const token = bearer(req);
@@ -19,13 +20,14 @@ async function authnAsync(req: Request, next: NextFunction) {
     next();
   } catch (e) { next(e); }
 }
-export const authn = (req: Request, _res: Response, next: NextFunction) => { void authnAsync(req, next); };
+export const authn = (req: Request, _res: Response, next: NextFunction) => { void authnAsync(req, next); }; // authnAsync never rejects: it passes errors to next()
+/** Studio must have a paid or trial plan that has not run out, and not be suspended. */
 export function planGate(req: Request, _res: Response, next: NextFunction) {
   try { usable((req as AuthReq).ctx); next(); } catch (e) { next(e); }
 }
 export const allow = (...roles: Role[]) => (req: Request, _res: Response, next: NextFunction) => {
   const r = (req as AuthReq).ctx.user.role;
-  next(roles.includes(r) || (r === "admin" && roles.includes("staff")) ? undefined : forbidden());
+  next(roles.includes(r) || (r === "admin" && roles.includes("staff")) ? undefined : forbidden()); // Admin (Ch 2) = staff-level access
 };
 export const OFFICE: Role[] = ["owner", "admin", "staff"];
 export const office = allow(...OFFICE);

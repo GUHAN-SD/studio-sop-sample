@@ -5,8 +5,8 @@ import { listPlans } from "./db/repo.js";
 import * as wa from "./modules/wa/service.js";
 import { runAll } from "./services/jobs.js";
 
-await initDb();
-await listPlans();
+await initDb();       // create tables on first start (safe to run every time)
+await listPlans();     // seed the three default plans
 
 const app = buildApp();
 const server = app.listen(config.port, () => {
@@ -15,12 +15,15 @@ const server = app.listen(config.port, () => {
   if (!config.isProd) console.log("Development mode: test payment gateway and test clock are enabled.");
 });
 
+// ---- background work ----
+// 1) WhatsApp reminder worker: sends every message whose time has come (60 s tick).
 let busy = false;
 const waTick = async () => {
   if (busy) return; busy = true;
   try { const r = await wa.tick(); if (r.picked || r.paused) console.log("[reminders]", JSON.stringify(r)); } catch (e) { console.error("[reminders] tick failed", e); } finally { busy = false; }
 };
 const waTimer = config.waWorker ? setInterval(() => { void waTick(); }, config.waTickMs) : null;
+// 2) Studio jobs (proposal expiry, footage hand-off to editors, auto-complete, sheet sync): every 10 minutes.
 let jobsBusy = false;
 const jobsTick = async () => {
   if (jobsBusy) return; jobsBusy = true;

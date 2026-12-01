@@ -1,3 +1,4 @@
+// Studio SOP Tools: Function-wise Low-Resolution Photo & Video Conversion & Client Gallery System
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -351,6 +352,7 @@ export interface LowResFileDto {
   previewUrl?: string;
   thumbUrl?: string;
   downloadUrl?: string;
+  /** Signed link to the ORIGINAL high-res photo — only for photos the client picked (selected / important / commented). */
   originalUrl?: string;
   originalDownloadUrl?: string;
 }
@@ -456,13 +458,32 @@ function toGalleryDto(r: LowResGalleryRow): LowResGalleryDto {
   };
 }
 
-const activeJobs = new Set<string>();
 
+// Track active in-memory background jobs so we never run two simultaneous conversion loops on the same gallery
+const activeJobs = new Set<string>();
+/** Photo conversion is heavy (every original is loaded into memory). Only LOWRES_MAX_JOBS galleries convert at the same time server-wide; the rest wait their turn instead of crashing the server. */
+const MAX_CONVERT_JOBS = Math.max(1, Number(process.env.LOWRES_MAX_JOBS) || 2);
+let runningConverts = 0;
+const convertQueue: (() => void)[] = [];
+function acquireConvertSlot(): Promise<() => void> {
+  const release = () => { runningConverts--; convertQueue.shift()?.(); };
+  if (runningConverts < MAX_CONVERT_JOBS) { runningConverts++; return Promise.resolve(release); }
+  return new Promise((resolve) => convertQueue.push(() => { runningConverts++; resolve(release); }));
+}
+
+/**
+ * Render all pages of a PDF buffer into individual image buffers while maintaining page order (1..N) and preserving the original PDF.
+ * Strategy:
+ *  1) macOS native Quartz PDFKit via JXA (`osascript -l JavaScript`) for exact page-by-page vector rendering.
+ *  2) Embedded JPEG stream extraction from PDF objects in page order.
+ *  3) Clean SVG page preview fallback rendered by `sharp` so tests and headless environments always succeed.
+ */
 export async function renderPdfPagesToBuffers(
   pdfBuffer: Buffer,
   pdfName: string,
   maxDim = 1920
 ): Promise<{ pageNumber: number; pageCount: number; imageBuffer: Buffer }[]> {
+  // 1. Try macOS Quartz PDFDocument rendering
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "crm-pdf-"));
   try {
     const pdfPath = path.join(tmpDir, "source.pdf");
@@ -519,14 +540,17 @@ export async function renderPdfPagesToBuffers(
       if (results.length > 0) return results;
     }
   } catch {
+    // Fall through to embedded JPEG / SVG page renderer
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
 
+  // 2. Count pages from PDF structure (/Type /Page, not /Pages)
   const rawStr = pdfBuffer.toString("latin1");
   const pageMatches = rawStr.match(/\/Type\s*\/Page\b(?!s)/g);
   const detectedPages = Math.max(1, pageMatches ? pageMatches.length : 1);
 
+  // Extract embedded JPEG streams if present in the PDF
   const embeddedJpegs: Buffer[] = [];
   let searchOffset = 0;
   const soi = Buffer.from([0xff, 0xd8, 0xff]);
@@ -544,6 +568,7 @@ export async function renderPdfPagesToBuffers(
           embeddedJpegs.push(candidate);
         }
       } catch {
+        // not a valid standalone JPEG
       }
     }
     searchOffset = end + 2;
@@ -558,6 +583,7 @@ export async function renderPdfPagesToBuffers(
     }));
   }
 
+  // 3. Render crisp SVG page previews via Sharp for each page 1..detectedPages
   const safeTitle = pdfName.replace(/[<>&"']/g, "");
   const out: { pageNumber: number; pageCount: number; imageBuffer: Buffer }[] = [];
   for (let pNum = 1; pNum <= detectedPages; pNum++) {
@@ -578,6 +604,7 @@ export async function renderPdfPagesToBuffers(
   return out;
 }
 
+/** Convert a single image buffer into a low-resolution JPEG or WebP buffer (and optional thumbnail) using Sharp (with macOS `sips` fallback for DSLR RAW / HEIC / special formats). */
 export async function convertImageBufferToLowRes(
   inputBuffer: Buffer,
   settings: LowResSettings,
@@ -601,11 +628,13 @@ export async function convertImageBufferToLowRes(
     if (!srcMeta.width || !srcMeta.height) throw new Error("Unreadable image dimensions");
     origWidth = srcMeta.width;
     origHeight = srcMeta.height;
+    // Probe decode so RAW / unsupported HEIC codecs fall back to sips cleanly
     await sharp(workingBuffer, { failOn: "none", limitInputPixels: false })
       .resize(16, 16, { fit: "inside" })
       .jpeg({ quality: 50 })
       .toBuffer();
   } catch {
+    // Fallback for Canon/Nikon/Sony RAW (.CR2/.CR3/.NEF/.ARW/.DNG) & Apple HEIC via macOS CoreGraphics `sips`
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "crm-img-"));
     try {
       const extMatch = (fileNameHint ?? "").match(/\.[A-Za-z0-9]{2,5}$/);
@@ -669,6 +698,7 @@ function stripExt(name: string): string {
   return name.replace(/\.[A-Za-z0-9]{2,5}$/, "") || name;
 }
 
+/** Recalculate and persist gallery progress totals from lowres_files rows (separating photo and video conversion stats). */
 async function refreshGalleryCounters(galleryId: string, overrideStatus?: LowResGalleryRow["status"], lastError?: string | null) {
   const stats = await row<{
     total: number;
@@ -754,9 +784,11 @@ async function refreshGalleryCounters(galleryId: string, overrideStatus?: LowRes
   );
 }
 
+/** Background worker that processes pending lowres_files photo rows for a gallery without blocking the HTTP response. */
 async function runBackgroundConversion(c: Ctx, galleryId: string) {
   if (activeJobs.has(galleryId)) return;
   activeJobs.add(galleryId);
+  const releaseSlot = await acquireConvertSlot(); // waits here when too many galleries (any studio) are converting at once
   try {
     const g = await row<LowResGalleryRow>("SELECT * FROM lowres_galleries WHERE id = ?", galleryId);
     const fallbackLowResFolderId = g?.photos_lowres_folder_id || g?.lowres_folder_id;
@@ -768,6 +800,7 @@ async function runBackgroundConversion(c: Ctx, galleryId: string) {
       galleryId
     );
 
+    // Group by original_file_id so a multi-page PDF is only downloaded once
     const byOriginalId = new Map<string, LowResFileRow[]>();
     for (const r of pendingRows) {
       byOriginalId.set(r.original_file_id, [...(byOriginalId.get(r.original_file_id) ?? []), r]);
@@ -788,6 +821,7 @@ async function runBackgroundConversion(c: Ctx, galleryId: string) {
             /\.pdf$/i.test(firstRow.original_file_name);
 
           try {
+            // Resolve the exact sibling `Photos/Low-Resolution` folder next to THIS file's `Original` folder in Google Drive!
             const sibling = await resolveSiblingLowResFolderForFile(
               origFileId,
               "photo",
@@ -810,6 +844,7 @@ async function runBackgroundConversion(c: Ctx, galleryId: string) {
                 Math.max(settings.maxWidth, settings.maxHeight)
               );
 
+              // Ensure lowres_files has rows for all pages 1..pages.length
               for (const pg of pages) {
                 let pageRow = fileRows.find((r) => r.page_number === pg.pageNumber);
                 if (!pageRow) {
@@ -940,6 +975,7 @@ async function runBackgroundConversion(c: Ctx, galleryId: string) {
                 }
               }
             } else {
+              // Standard image / DSLR RAW / HEIC file
               const targetRow = fileRows[0];
               const conv = await convertImageBufferToLowRes(rawBytes, settings, targetRow.original_file_name);
               const outName = `${stripExt(targetRow.original_file_name)}.${conv.ext}`;
@@ -1074,6 +1110,7 @@ async function runBackgroundConversion(c: Ctx, galleryId: string) {
   } catch (e) {
     await refreshGalleryCounters(galleryId, "failed", e instanceof Error ? e.message : "Conversion failed").catch(() => {});
   } finally {
+    releaseSlot();
     activeJobs.delete(galleryId);
   }
 }
@@ -1097,6 +1134,14 @@ export const StartConversionInput = z.object({
   waitForCompletion: z.boolean().optional(),
 });
 
+/**
+ * Start a Low-Resolution Photo Conversion job:
+ *  1) Validates project & checks verification/backup gate if configured
+ *  2) Discovers all original photos (and PDFs) across all pages of Google Drive
+ *  3) Creates `Low-Resolution` folder inside `<Project>/<Function>/Photos/Low-Resolution` (sibling of `Original`) or project root
+ *  4) Upserts `lowres_galleries` & `lowres_files` records in PostgreSQL
+ *  5) Launches background conversion (or awaits if `waitForCompletion: true` for tests/small batches)
+ */
 export async function startLowResConversion(c: Ctx, raw: unknown) {
   const input = parse(StartConversionInput, raw);
   const settings: LowResSettings = { ...DEFAULT_LOWRES_SETTINGS, ...(input.settings ?? {}) };
@@ -1129,6 +1174,7 @@ export async function startLowResConversion(c: Ctx, raw: unknown) {
   const eventName = functionName;
   const eventDate = input.eventDate || ev?.date || "";
 
+  // Check if an existing gallery for this project has re-upload requested
   const existingCheck = await row<LowResGalleryRow>(
     "SELECT * FROM lowres_galleries WHERE studio_id = ? AND project_id = ? ORDER BY created_at DESC LIMIT 1",
     c.studio.id,
@@ -1146,6 +1192,7 @@ export async function startLowResConversion(c: Ctx, raw: unknown) {
     memberName = m?.name || (selectedHandover.memberId === "m_karthik" ? "Karthik Raja" : undefined);
   }
 
+  // Collect all candidate fileKeys from function handovers + input (or only selected keys when selectedOnly = true)
   const candidateKeys = (
     input.selectedOnly
       ? [...new Set(input.fileKeys ?? [])]
@@ -1160,6 +1207,7 @@ export async function startLowResConversion(c: Ctx, raw: unknown) {
         ]
   ).filter((k) => k && !k.startsWith("local/"));
 
+  // Gather ALL Drive folders across all upload sessions and all crew members of this function
   const allFolderUrls = Array.from(
     new Set(
       [
@@ -1176,6 +1224,7 @@ export async function startLowResConversion(c: Ctx, raw: unknown) {
     )
   );
 
+  // Step 1 & 2: Retrieve ALL original photos (and PDFs) across all sessions & subfolders in Google Drive
   const discovered = await listAllOriginalPhotosForProject(c, {
     projectId: input.projectId,
     eventId: ev?.id || selectedHandover?.eventId,
@@ -1195,6 +1244,7 @@ export async function startLowResConversion(c: Ctx, raw: unknown) {
     );
   }
 
+  // Step 3: Resolve the REAL sibling `Photos/Low-Resolution` folder directly alongside the crew's `Photos/Original` folder!
   let lowresFolderId: string;
   let lowresFolderUrl: string;
   let thumbsFolderId: string | undefined;
@@ -1239,6 +1289,7 @@ export async function startLowResConversion(c: Ctx, raw: unknown) {
     thumbsFolderId = folders.thumbsFolderId;
   }
 
+  // Step 4: Upsert gallery row in PostgreSQL
   const existingGallery = existingCheck;
   const galleryId = existingGallery?.id ?? `lrg_${input.projectId}`;
   const now = nowIso();
@@ -1358,12 +1409,14 @@ export async function startLowResConversion(c: Ctx, raw: unknown) {
     );
   }
 
+  // Step 5: Sync discovered files into lowres_files, verifying any skipped file actually exists in its sibling Low-Resolution Drive folder!
   const existingFiles = await rows<LowResFileRow>("SELECT * FROM lowres_files WHERE gallery_id = ?", galleryId);
   const existingByOrig = new Map<string, LowResFileRow[]>();
   for (const ef of existingFiles) {
     existingByOrig.set(ef.original_file_id, [...(existingByOrig.get(ef.original_file_id) ?? []), ef]);
   }
 
+  // Remove stale photo rows for files that were archived/reset so gallery counts match the live folder
   if (!input.selectedOnly) {
     const activeIds = new Set(discovered.files.map((f) => f.id));
     for (const ef of existingFiles) {
@@ -1410,6 +1463,7 @@ export async function startLowResConversion(c: Ctx, raw: unknown) {
         }
       }
       if (canSkipAll) {
+        // Keep function metadata aligned even when skipping re-conversion
         for (const r of prevRows) {
           await run(
             `UPDATE lowres_files SET function_id = ?, function_name = ?, updated_at = ? WHERE id = ?`,
@@ -1422,6 +1476,7 @@ export async function startLowResConversion(c: Ctx, raw: unknown) {
         skippedCount += prevRows.length;
         continue;
       }
+      // Reset to pending so they get converted into the crew's real Photos/Low-Resolution folder
       for (const r of prevRows) {
         await run(
           `UPDATE lowres_files SET status = 'pending', function_id = ?, function_name = ?, error_message = NULL, updated_at = ? WHERE id = ?`,
@@ -1474,8 +1529,11 @@ export async function startLowResConversion(c: Ctx, raw: unknown) {
   return await getGalleryDetail(c, galleryId);
 }
 
+// Track active in-memory video conversion jobs independently from photo conversion jobs
 const activeVideoJobs = new Set<string>();
 
+/** Background worker that processes pending video conversion rows into <Function>/Videos/Low-Resolution. */
+/** Really re-encode a video to 720p/1080p H.264 MP4. Tries ffmpeg, then macOS `avconvert`; never silently re-uploads the original. */
 async function transcodeVideoToMp4(input: Buffer, fileName: string, resolution: "720p" | "1080p"): Promise<Buffer> {
   const height = resolution === "1080p" ? 1080 : 720;
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "crm-vid-"));
@@ -1658,6 +1716,11 @@ export const StartVideoConversionInput = z.object({
   waitForCompletion: z.boolean().optional(),
 });
 
+/**
+ * Start an independent Low-Resolution Video Conversion job (Spec Section 8):
+ *  - Converts all or selected videos for the chosen function into sibling `Videos/Low-Resolution` alongside `Videos/Original`
+ *  - Updates `video_status`, `video_total_files`, `video_converted_files`, `video_failed_files`, `video_progress_pct` independently of Photos
+ */
 export async function startLowResVideoConversion(c: Ctx, raw: unknown) {
   const input = parse(StartVideoConversionInput, raw);
   const vSettings: VideoConversionSettings = { ...DEFAULT_VIDEO_SETTINGS, ...(input.videoSettings ?? {}) };
@@ -1897,6 +1960,7 @@ export async function startLowResVideoConversion(c: Ctx, raw: unknown) {
     );
   }
 
+  // Earlier versions only copied the original under a "-LowRes" name (no re-encode): requeue those so they get really converted.
   await run(
     `UPDATE lowres_files SET status = 'pending', error_message = NULL, updated_at = ?
      WHERE gallery_id = ? AND media_type = 'video' AND status = 'completed'
@@ -1915,6 +1979,7 @@ export async function startLowResVideoConversion(c: Ctx, raw: unknown) {
   return await getGalleryDetail(c, galleryId);
 }
 
+/** Retry only failed conversions in a gallery (photo, video, or a single fileId) without duplicating successful conversions. */
 export async function retryFailedConversions(
   c: Ctx,
   galleryId: string,
@@ -1975,6 +2040,7 @@ export async function retryFailedConversions(
   return await getGalleryDetail(c, g.id);
 }
 
+/** List all Low-Resolution Galleries for this studio. */
 export async function listLowResGalleries(c: Ctx, projectId?: string): Promise<LowResGalleryDto[]> {
   const rs = projectId
     ? await rows<LowResGalleryRow>(
@@ -1989,6 +2055,7 @@ export async function listLowResGalleries(c: Ctx, projectId?: string): Promise<L
   return rs.map(toGalleryDto);
 }
 
+/** Get full CRM Internal Preview Gallery with signed low-res preview, thumbnail, and download URLs. */
 export async function getGalleryDetail(
   c: Ctx,
   idOrProjectId: string
@@ -2069,6 +2136,7 @@ export async function getGalleryDetail(
   return { gallery: toGalleryDto(g), files };
 }
 
+/** Verify permissions & folder existence in Google Drive before returning the "Open in Google Drive" folder link. */
 export async function verifyLowResDriveLink(
   c: Ctx,
   galleryId: string,
@@ -2102,6 +2170,7 @@ export async function verifyLowResDriveLink(
   };
 }
 
+/** Ensure and return function-wise sibling Google Drive folders for a project function (Photos/Original, Photos/Low-Resolution, Videos/Original, Videos/Low-Resolution). */
 export async function getFunctionDriveFolderLinks(
   c: Ctx,
   projectId: string,
@@ -2111,6 +2180,7 @@ export async function getFunctionDriveFolderLinks(
   const p = await c.docs.get<Project>("projects", projectId).catch(() => undefined);
   const resolvedClient = clientName || p?.clientName || "Karthik & Revathi";
 
+  // Prefer the real crew Google Drive folders (where Photos/Original & Photos/Low-Resolution actually sit!)
   const handovers = await dedupeAndMergeHandovers(c).catch(() => [] as Handover[]);
   const projHandovers = handovers.filter((h) => h.projectId === projectId);
   const fnLower = (functionName || "").trim().toLowerCase();
@@ -2200,6 +2270,7 @@ export async function getFunctionDriveFolderLinks(
   return tree;
 }
 
+/** Update Upload Verification status and Local Backup Confirmation gate (Spec Section 10). */
 export async function updateVerificationAndBackup(
   c: Ctx,
   galleryIdOrProjectId: string,
@@ -2297,6 +2368,7 @@ export async function updateVerificationAndBackup(
   return await getGalleryDetail(c, g!.id);
 }
 
+/** Toggle approval (client sharing) status of one or more low-res photos/videos (only approved files are visible in the Client Gallery). */
 export async function updateLowResFilesApproval(
   c: Ctx,
   galleryId: string,
@@ -2357,6 +2429,9 @@ export const SendGalleryToClientSchema = z.object({
   sendWhatsAppNow: z.boolean().optional(),
 });
 
+/**
+ * Configure Client Gallery permissions (expiry, password, enable/disable, download/selection) and generate secure Client Gallery link.
+ */
 export async function sendGalleryToClient(c: Ctx, galleryId: string, raw: unknown) {
   const x = parse(SendGalleryToClientSchema, raw);
   const g = await row<LowResGalleryRow>(
@@ -2479,6 +2554,8 @@ export async function sendGalleryToClient(c: Ctx, galleryId: string, raw: unknow
   };
 }
 
+// ---------------- PUBLIC CLIENT GALLERY ENDPOINTS (No CRM Login Required; Token + Optional Password) ----------------
+
 export async function getPublicClientGallery(token: string, providedPassword?: string) {
   const g = await row<LowResGalleryRow>(
     "SELECT * FROM lowres_galleries WHERE client_token = ?",
@@ -2519,6 +2596,7 @@ export async function getPublicClientGallery(token: string, providedPassword?: s
     }
   }
 
+  // Record client open timestamp & count
   const now = nowIso();
   const isFirstOpen = !g.first_opened_at;
   const nextStatus =
@@ -2541,6 +2619,8 @@ export async function getPublicClientGallery(token: string, providedPassword?: s
     g.id
   );
 
+  // Fetch ONLY approved, completed low-resolution photos & videos.
+  // Never expose original_file_id, original_folder_id, lowres_folder_id, or any Google Drive URLs!
   const approvedRows = await rows<LowResFileRow>(
     `SELECT * FROM lowres_files
      WHERE gallery_id = ? AND approved = 1
@@ -2691,6 +2771,7 @@ async function ensureStudioAlbumTemplates(studioId: string): Promise<TemplateDoc
           jpgs.map(async (x) => `data:image/jpeg;base64,${(await fs.readFile(path.join(pageDir, x))).toString("base64")}`)
         );
       } catch {
+        /* optional page previews */
       }
       const stat = await fs.stat(path.join(ALBUM_TEMPLATE_FOLDER, f)).catch(() => null);
       n += 1;
@@ -2708,6 +2789,7 @@ async function ensureStudioAlbumTemplates(studioId: string): Promise<TemplateDoc
       });
     }
   } catch {
+    /* Album Templates folder optional */
   }
   return await docs.list<TemplateDoc>("albumTemplates");
 }
@@ -2719,6 +2801,7 @@ async function publicAlbumList(studioId: string) {
     .map((t) => ({ id: t.id, code: t.code, name: t.name, tags: t.tags ?? [], preview: t.preview, pageCount: t.pages?.length ?? (t.preview ? 1 : 0) }));
 }
 
+/** Pages of one album template for the client preview (token + password checked like every other gallery call). */
 export async function getPublicAlbumPages(token: string, templateId: string, providedPassword?: string) {
   const g = await row<LowResGalleryRow>("SELECT * FROM lowres_galleries WHERE client_token = ?", token);
   if (!g || !g.gallery_enabled || g.share_albums === -1) throw notFound("Albums are not shared in this gallery");
@@ -2734,6 +2817,7 @@ export const ClientAlbumChoiceSchema = z.object({
   password: z.string().optional(),
 });
 
+/** Client picks album design(s) and which of the shown photos go into each album. */
 export async function updateClientAlbumChoices(token: string, raw: unknown) {
   const x = parse(ClientAlbumChoiceSchema, raw);
   const g = await row<LowResGalleryRow>("SELECT * FROM lowres_galleries WHERE client_token = ?", token);
@@ -2757,6 +2841,7 @@ export async function updateClientAlbumChoices(token: string, raw: unknown) {
   return { albumChoices: next };
 }
 
+/** Admin per-file actions on the client gallery: clear what the client chose, or remove the file from CRM list + client gallery (Drive copy stays). */
 export async function adminFileAction(c: Ctx, galleryId: string, raw: unknown) {
   const x = parse(z.object({ fileIds: z.array(z.string()).min(1).max(5000), action: z.enum(["clear_client", "delete"]) }), raw);
   const g = await row<LowResGalleryRow>("SELECT * FROM lowres_galleries WHERE (id = ? OR project_id = ?) AND studio_id = ? ORDER BY updated_at DESC LIMIT 1", galleryId, galleryId, c.studio.id);
@@ -2778,6 +2863,7 @@ export async function adminFileAction(c: Ctx, galleryId: string, raw: unknown) {
   return await getGalleryDetail(c, g.id);
 }
 
+/** Admin: turn the client's album choice into an Editing-board task (album design + chosen photos in the note). */
 export async function sendAlbumToEditing(c: Ctx, galleryId: string, raw: unknown) {
   const x = parse(z.object({ templateId: z.string().min(1), editorId: z.string().optional(), due: z.string().optional() }), raw);
   const g = await row<LowResGalleryRow>("SELECT * FROM lowres_galleries WHERE (id = ? OR project_id = ?) AND studio_id = ? ORDER BY updated_at DESC LIMIT 1", galleryId, galleryId, c.studio.id);
@@ -2847,6 +2933,9 @@ export async function updateClientPhotoSelection(token: string, raw: unknown) {
   let nextFav = incomingImp !== undefined ? (incomingImp ? 1 : 0) : target.client_favorite;
   let nextSelected = x.selected !== undefined ? (x.selected ? 1 : 0) : target.client_selected;
 
+  // Mandatory Spec Rule (Section 12.1):
+  // Marking a photo as Important automatically makes it Selected (`selected = true`, `important = true`).
+  // A photo must never be marked Important while unselected.
   if (nextFav === 1) {
     nextSelected = 1;
   }
@@ -2854,6 +2943,7 @@ export async function updateClientPhotoSelection(token: string, raw: unknown) {
     nextFav = 0;
   }
 
+  // Admin-set selection limit (Spec: admin decides how many photos the client may select)
   if (nextSelected === 1 && !target.client_selected && g.selection_limit && g.selection_limit > 0) {
     const cnt = await row<{ n: number }>(
       "SELECT COUNT(*)::int AS n FROM lowres_files WHERE gallery_id = ? AND approved = 1 AND client_selected = 1 AND media_type <> 'video'",
@@ -2904,6 +2994,7 @@ export const ClientVideoReviewSchema = z.object({
   password: z.string().optional(),
 });
 
+/** Client Video Review & Timestamped Comments (Spec Section 13). */
 export async function updateClientVideoReview(token: string, raw: unknown) {
   const x = parse(ClientVideoReviewSchema, raw);
   const g = await row<LowResGalleryRow>(
@@ -2999,6 +3090,7 @@ export async function updateClientVideoReview(token: string, raw: unknown) {
   };
 }
 
+/** Final Client Submission: locks the gallery against further changes until Admin unlocks it (Spec Section 12.1). */
 export async function submitClientGallerySelection(token: string, raw?: unknown) {
   const pwd = typeof (raw as { password?: string })?.password === "string" ? (raw as { password?: string }).password : undefined;
   const g = await row<LowResGalleryRow>(
@@ -3053,6 +3145,7 @@ export async function submitClientGallerySelection(token: string, raw?: unknown)
   };
 }
 
+/** Admin action: Unlock / grant extra attempts or approve/request changes on client selection (Spec Section 14). */
 export async function adminManageClientSelection(
   c: Ctx,
   galleryIdOrProjectId: string,
@@ -3146,6 +3239,7 @@ export async function adminManageClientSelection(
   return await getGalleryDetail(c, g.id);
 }
 
+/** Admin Client Selection & Video Review Report + CSV Export (Spec Section 14). */
 export async function getClientSelectionReport(c: Ctx, galleryIdOrProjectId: string) {
   const detail = await getGalleryDetail(c, galleryIdOrProjectId);
   const { gallery, files } = detail;
@@ -3207,6 +3301,7 @@ export async function getClientSelectionReport(c: Ctx, galleryIdOrProjectId: str
     byFunction.set(fn, rowSummary);
   }
 
+  // Generate CSV export of selected & important files + video review notes
   const csvEscape = (val: string | number | boolean | undefined) => {
     const s = String(val ?? "");
     return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -3250,6 +3345,10 @@ export async function getClientSelectionReport(c: Ctx, galleryIdOrProjectId: str
   };
 }
 
+
+
+
+/** Admin says OK to the client's selection: create the editing task(s) for the selected photos / picked videos and note who got them. */
 export async function sendSelectionToEditing(c: Ctx, galleryId: string, raw: unknown) {
   const x = parse(z.object({ photoEditorId: z.string().optional(), videoEditorId: z.string().optional(), due: z.string().optional() }), raw);
   const g = await row<LowResGalleryRow>("SELECT * FROM lowres_galleries WHERE (id = ? OR project_id = ?) AND studio_id = ? ORDER BY updated_at DESC LIMIT 1", galleryId, galleryId, c.studio.id);
@@ -3273,6 +3372,11 @@ export async function sendSelectionToEditing(c: Ctx, galleryId: string, raw: unk
   return { editingTasks: refs };
 }
 
+
+/**
+ * Admin confirms WHO edits each deliverable of this client's project (existing task → confirm / change editor; no task yet → create it).
+ * The client's choices (photos, videos, albums) are written into every task note so the editor sees them.
+ */
 export async function confirmEditingAssignments(c: Ctx, galleryId: string, raw: unknown) {
   const x = parse(z.object({ assignments: z.array(z.object({ deliverableId: z.string().optional(), taskId: z.string().optional(), editorId: z.string().optional(), folders: z.object({ photosOriginal: z.boolean().optional(), clientSelected: z.boolean().optional(), videosOriginal: z.boolean().optional() }).optional() })).min(1).max(30) }), raw);
   const g = await row<LowResGalleryRow>("SELECT * FROM lowres_galleries WHERE (id = ? OR project_id = ?) AND studio_id = ? ORDER BY updated_at DESC LIMIT 1", galleryId, galleryId, c.studio.id);
@@ -3294,6 +3398,7 @@ export async function confirmEditingAssignments(c: Ctx, galleryId: string, raw: 
       task = await allocateEditor(c, { projectId: g.project_id, eventId: g.event_id ?? undefined, title: d.name, kind: d.kind, editorId: a.editorId || undefined, due: d.due || undefined, units: Math.max(1, d.units || 1), unitLabel: d.unitLabel || "Item" });
       await c.docs.patch<import("../domain/types.js").Task>("tasks", task.id, { deliverableId: d.id });
     }
+    // Admin-controlled media folder access: only the folders left ticked (and relevant to this kind of task) are saved.
     const kind = d?.kind ?? task.kind;
     const rel = relevantFolders(kind);
     const fo = a.folders ?? {};
@@ -3304,7 +3409,7 @@ export async function confirmEditingAssignments(c: Ctx, galleryId: string, raw: 
       by: c.actor,
       at: nowIso(),
     };
-    await c.docs.patch<import("../domain/types.js").Task>("tasks", task.id, { internalNote: note, mediaAccess, ...(task.status === "upcoming" ? { status: "to_edit" as const, start: nowIso().slice(0, 10) } : {}) });
+    await c.docs.patch<import("../domain/types.js").Task>("tasks", task.id, { internalNote: note, mediaAccess, ...(task.status === "upcoming" ? { status: "to_edit" as const, start: nowIso().slice(0, 10) } : {}) }); // assigned + folders shared = ready to work, no waiting for the shoot-day-after rule
     const granted = rel.filter((k) => mediaAccess[k]).map((k) => FOLDER_LABEL[k]).join(", ") || "no folders";
     const edName = (await c.docs.get<import("../domain/types.js").Member>("members", a.editorId || task.editorId || ""))?.name ?? "editor";
     await log(c, "Task", "Permissions", `"${task.title}" → ${edName} · folder access: ${granted}`, "/post-production").catch(() => {});
@@ -3317,13 +3422,20 @@ export async function confirmEditingAssignments(c: Ctx, galleryId: string, raw: 
   return { editingTasks: refs };
 }
 
+// ---------- Admin-controlled media folder access (Deliverables → Task Assignment) ----------
 type FolderKey = "photosOriginal" | "clientSelected" | "videosOriginal";
 const FOLDER_LABEL: Record<FolderKey, string> = { photosOriginal: "Original Photos Folder", clientSelected: "Client Selected Originals Folder", videosOriginal: "Original Video Footage Folder" };
+/** Which folders a task of this kind may ever get: video tasks → video footage only; photo / album tasks → the two photo folders. */
 export function relevantFolders(kind?: string): FolderKey[] {
   return kind === "video" || kind === "highlight" ? ["videosOriginal"] : ["photosOriginal", "clientSelected"];
 }
 const DRIVE_KEY = /^[A-Za-z0-9_-]{10,200}$/;
 
+/**
+ * Files of ONE permitted folder for a task, as short-lived (10 min) signed download links served through the CRM.
+ * Checked here on the server: the caller is the task's CURRENT editor (or office), and the admin left this folder ticked.
+ * Reassigning the task changes editorId, so the previous editor is refused from then on.
+ */
 function parseAlbumChoicesJson(raw: unknown): AlbumChoice[] {
   if (Array.isArray(raw)) return raw as AlbumChoice[];
   if (typeof raw === "string" && raw.trim()) {
@@ -3331,6 +3443,7 @@ function parseAlbumChoicesJson(raw: unknown): AlbumChoice[] {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) return parsed as AlbumChoice[];
     } catch {
+      /* ignore malformed json */
     }
   }
   return [];
@@ -3363,6 +3476,7 @@ export async function taskAlbums(c: Ctx, taskId: string) {
   const rawChoices: AlbumChoice[] = [];
   const seenTpl = new Set<string>();
   const allChoices = gs.flatMap((g) => parseAlbumChoicesJson(g.album_choices));
+  // Prefer choices explicitly linked to this task first, then include all project/client album choices
   const orderedChoices = [
     ...allChoices.filter((a) => a.taskId === taskId),
     ...allChoices.filter((a) => a.taskId !== taskId),
@@ -3373,6 +3487,7 @@ export async function taskAlbums(c: Ctx, taskId: string) {
     rawChoices.push(a);
   }
 
+  // Fallback: also surface any albumTemplateId set directly on this task or sibling project album tasks
   const siblingTasks = (await c.docs.list<import("../domain/types.js").Task>("tasks")).filter(
     (t) => t.projectId === task.projectId && !!t.albumTemplateId
   );
@@ -3438,6 +3553,7 @@ export async function taskAlbums(c: Ctx, taskId: string) {
   return { albums: out, canDownload };
 }
 
+/** Assigned editor (or studio office) opens full Client Selected Photos + Chosen Album Templates for this task. */
 export async function taskClientSelection(c: Ctx, taskId: string) {
   const task = await c.docs.get<import("../domain/types.js").Task>("tasks", taskId);
   if (!task) throw notFound("Task not found");
@@ -3477,6 +3593,7 @@ export async function taskClientSelection(c: Ctx, taskId: string) {
     rawChoices.push(a);
   }
 
+  // Fallback: also surface any albumTemplateId set directly on this task or sibling project album tasks
   const siblingTasks = (await c.docs.list<import("../domain/types.js").Task>("tasks")).filter(
     (t) => t.projectId === task.projectId && !!t.albumTemplateId
   );
@@ -3518,6 +3635,7 @@ export async function taskClientSelection(c: Ctx, taskId: string) {
         task.projectId
       );
 
+  // Deduplicate by id while keeping picked/approved rows
   const seenRowIds = new Set<string>();
   const pickedRows = allFileRows.filter((f) => {
     if (seenRowIds.has(f.id)) return false;
@@ -3634,13 +3752,14 @@ export async function taskMediaFolder(c: Ctx, taskId: string, folderRaw: string)
     const seen = new Set<string>(), seenNameSize = new Set<string>();
     for (const h of scoped) for (const f of h.files ?? []) {
       if (f.type !== want || f.status === "deleted" || f.status === "rejected" || !f.key || f.key.startsWith("local/") || !DRIVE_KEY.test(f.key) || seen.has(f.key)) continue;
-      const ns = `${f.fileName}|${f.sizeBytes}`; if (seenNameSize.has(ns)) continue;
+      const ns = `${f.fileName}|${f.sizeBytes}`; if (seenNameSize.has(ns)) continue; // same clip uploaded twice → one copy in the download
       seenNameSize.add(ns); seen.add(f.key); list.push({ id: f.key, name: f.fileName, sizeBytes: Number(f.sizeBytes ?? 0) });
     }
     list.sort((a, b) => a.name.localeCompare(b.name));
   }
   const files = (await Promise.all(list.map(async (f) => ({ name: f.name, sizeBytes: f.sizeBytes, url: await signGetUrl(f.id, 600, { download: true, name: f.name }) })))).filter((f) => !!f.url);
   await log(c, "Task", "Download", `${c.actor} opened "${FOLDER_LABEL[folder]}" (${files.length} files) for "${task.title}"`, "/post-production").catch(() => {});
+  // ONE click = the whole folder as a single ZIP (all photos / all videos), streamed through the CRM.
   const zipUrl = createZipDownloadUrl({ zipName: `${task.title} - ${FOLDER_LABEL[folder]}`, folderName: FOLDER_LABEL[folder], items: list.map((f) => ({ key: f.id, fileName: f.name })) }) || undefined;
   return { folder, label: FOLDER_LABEL[folder], expiresInSec: 600, files, zipUrl };
 }

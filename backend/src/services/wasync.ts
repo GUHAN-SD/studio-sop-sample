@@ -1,3 +1,5 @@
+// Server-side bridge: whenever a project's shoots or team change, push them to the WhatsApp reminder queue.
+// (In the old frontend-only build the browser did this through /api/reminders/sync; now the server does it itself.)
 import { syncShoots, type ShootInput } from "../modules/wa/service.js";
 import type { CrewRole, Member, Project } from "../domain/types.js";
 import type { Ctx } from "./ctx.js";
@@ -22,14 +24,17 @@ async function shootsOf(c: Ctx, p: Project, opts: { cancelAll?: boolean; onlyEve
   }));
 }
 
+/** notify = also send the "you are assigned" message to newly added people. */
 export async function syncProject(c: Ctx, p: Project, notify: boolean) {
   const shoots = await shootsOf(c, p);
   if (shoots.length) await syncShoots(c.studio.id, shoots, { notify });
 }
+/** Project cancelled / deleted: cancel every waiting message. */
 export async function cancelProjectShoots(c: Ctx, p: Project) {
   const shoots = await shootsOf(c, p, { cancelAll: true });
   if (shoots.length) await syncShoots(c.studio.id, shoots, { notify: false });
 }
+/** One shoot removed from a project (the event is already gone from p.events). */
 export async function cancelOneShoot(c: Ctx, p: Project, ev: Project["events"][number]) {
   await syncShoots(c.studio.id, await shootsOf(c, { ...p, events: [ev] }, { cancelAll: true }), { notify: false });
 }

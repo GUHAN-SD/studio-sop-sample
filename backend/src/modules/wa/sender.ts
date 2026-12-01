@@ -1,3 +1,6 @@
+// Sends one approved template message through the WhatsApp Cloud API.
+// In "mock" mode (no credentials yet) nothing leaves the server: the job is marked sent with a fake ID,
+// so the whole flow can be tested before the Meta setup is finished.
 import type { WaSettings } from "./service.js";
 import { config } from "../../config.js";
 
@@ -5,7 +8,7 @@ export interface SendResult { ok: boolean; id?: string; error?: string; retryabl
 
 export const normalizePhone = (raw: string) => {
   const d = (raw || "").replace(/\D/g, "");
-  if (d.length === 10) return "91" + d;
+  if (d.length === 10) return "91" + d; // Indian number without country code
   return d;
 };
 export const validPhone = (raw: string) => /^\d{11,15}$/.test(normalizePhone(raw));
@@ -41,6 +44,7 @@ export async function sendTemplate(s: WaSettings, to: string, template: string, 
     const json = (await res.json().catch(() => ({}))) as { messages?: { id: string }[]; error?: { message?: string; code?: number } };
     if (res.ok && json.messages?.[0]?.id) return { ok: true, id: json.messages[0].id };
     const msg = json.error?.message || `HTTP ${res.status}`;
+    // 4xx = our request is wrong (bad template, bad number, bad token): retrying will not help, except 429 rate limit.
     return { ok: false, error: msg, retryable: res.status >= 500 || res.status === 429 };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e), retryable: true };

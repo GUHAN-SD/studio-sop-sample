@@ -1,3 +1,6 @@
+// WhatsApp reminder backend — business logic.
+// Flow: the app saves a shoot + its team (syncShoots) → one job per enabled reminder day is queued →
+// the worker (tick) sends due jobs → the Meta webhook updates delivery status.
 import crypto from "node:crypto";
 import { row as qrow, rows as qrows, run as qrun, tx } from "../../db/connection.js";
 import { now as clockNow } from "../../lib/clock.js";
@@ -9,7 +12,9 @@ import { normalizePhone, sendTemplate } from "./sender.js";
 export const OFFSETS = [5, 4, 3, 2, 1, 0] as const;
 const MAX_TRIES = 3;
 const RETRY_MINUTES = 5;
-const LATE_LIMIT_MS = 6 * 3600_000;
+const LATE_LIMIT_MS = 6 * 3600_000; // a reminder found more than 6 h after its time (server was down) is skipped, never sent late
+
+// ---------- settings ----------
 
 export interface WaSettings {
   mode: "mock" | "live";
@@ -21,6 +26,7 @@ export interface WaSettings {
   verifyToken: string;
   appSecret: string;
   studioName: string;
+  /** true = keep queuing but do not send automatically (plan without automation, or owner paused). */
   paused: boolean;
   templates: Record<TemplateKey, string>;
 }
@@ -51,6 +57,7 @@ export async function getSettings(studioId: string): Promise<WaSettings> {
   return { ...d, ...saved, templates: { ...d.templates, ...(saved.templates ?? {}) } };
 }
 
+/** Settings as shown to the browser: secrets masked. */
 export const publicSettings = (s: WaSettings) => ({
   ...s,
   token: s.token ? `••••${s.token.slice(-4)}` : "",
@@ -61,13 +68,16 @@ export const publicSettings = (s: WaSettings) => ({
 export async function saveSettings(studioId: string, patch: Partial<WaSettings>) {
   const cur = await getSettings(studioId);
   const next: WaSettings = { ...cur, ...patch, templates: { ...cur.templates, ...(patch.templates ?? {}) } };
+  // masked values coming back from the form mean "unchanged"
   if (patch.token === undefined || patch.token.startsWith("••••")) next.token = cur.token;
   if (patch.appSecret === undefined || patch.appSecret.startsWith("••••")) next.appSecret = cur.appSecret;
   if (next.mode !== "live" && next.mode !== "mock") next.mode = "mock";
   (await qrun("INSERT INTO wa_settings (studio_id, data, updated_at) VALUES (?, ?, ?) ON CONFLICT(studio_id) DO UPDATE SET data = EXCLUDED.data, updated_at = EXCLUDED.updated_at", studioId, JSON.stringify(next), clockNow().toISOString()));
-  await rebuildStudio(studioId);
+  await rebuildStudio(studioId); // studio name / template names feed the queued messages
   return next;
 }
+
+// ---------- rules (Reminders screen) ----------
 
 export interface Rule { offset: number; enabled: boolean; time: string }
 const DEFAULT_RULES: Rule[] = [
@@ -100,12 +110,17 @@ export async function saveRules(studioId: string, rules: Rule[]) {
   return await getRules(studioId);
 }
 
+// ---------- time (IST) ----------
+
+/** Shoot date minus `offset` days at HH:MM India time, as a UTC Date. */
 export function sendAtFor(date: string, offset: number, time: string): Date {
   const [y, m, d] = date.split("-").map(Number);
   const [hh, mm] = time.split(":").map(Number);
   return new Date(Date.UTC(y, m - 1, d - offset, hh, mm) - 330 * 60_000);
 }
 const istToday = (now: Date) => new Date(now.getTime() + 330 * 60_000).toISOString().slice(0, 10);
+
+// ---------- shoots + team (called when the owner saves the team) ----------
 
 export interface ShootInput {
   id: string;
@@ -125,6 +140,11 @@ interface AssignRow { shoot_id: string; member_id: string; name: string; phone: 
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+/**
+ * Upsert shoots and their team, then (re)build the reminder jobs.
+ * notify = send the "you are assigned" message to newly added members (true for an owner action, false for a bulk sync).
+ * full = the list is every shoot of the studio; shoots missing from it are cancelled.
+ */
 export async function syncShoots(studioId: string, shoots: ShootInput[], opts: { notify?: boolean; full?: boolean; now?: Date } = {}) {
   const now = opts.now ?? clockNow();
   const result = { shoots: 0, newlyAssigned: 0, cancelledJobs: 0 };
@@ -145,6 +165,7 @@ export async function syncShoots(studioId: string, shoots: ShootInput[], opts: {
       const team = s.team.filter((t) => t.memberId && t.phone);
       const afterIds = new Set(team.map((t) => t.memberId));
 
+      // removed members: drop assignment, cancel their pending messages
       for (const b of beforeIds) if (!afterIds.has(b)) {
         (await qrun("DELETE FROM assignments WHERE shoot_id = ? AND member_id = ?", s.id, b));
         result.cancelledJobs += Number((await qrun("UPDATE jobs SET status='cancelled', last_error='Removed from shoot', updated_at=? WHERE shoot_id=? AND member_id=? AND status IN ('queued','skipped')", now.toISOString(), s.id, b)).changes);
@@ -152,6 +173,7 @@ export async function syncShoots(studioId: string, shoots: ShootInput[], opts: {
       for (const t of team) {
         (await qrun("INSERT INTO assignments (shoot_id, member_id, name, phone, role) VALUES (?, ?, ?, ?, ?) ON CONFLICT(shoot_id, member_id) DO UPDATE SET name=EXCLUDED.name, phone=EXCLUDED.phone, role=EXCLUDED.role", s.id, t.memberId, t.name, normalizePhone(t.phone), t.role ?? null));
       }
+      // date changed: messages for the old date are void
       if (prev && prev.date !== s.date) {
         result.cancelledJobs += Number((await qrun("UPDATE jobs SET status='cancelled', last_error='Shoot date changed', updated_at=? WHERE shoot_id=? AND shoot_date<>? AND status IN ('queued','skipped')", now.toISOString(), s.id, s.date)).changes);
       }
@@ -190,6 +212,8 @@ async function buildMessage(studioId: string, shoot: ShootRow, a: AssignRow, kin
     time: shoot.start_time, place: shoot.place, mapUrl: shoot.map_url, studioName: settings.studioName, offset,
   });
   let text = render(TEMPLATES[key].body, params);
+  // Ch 15: the T-5 and T-2 texts the studio edited in Settings (Tamil + English) are used for the preview and the manual "Send on WhatsApp" fallback.
+  // The automatic send still uses the Meta-approved template above — its wording must be approved in WhatsApp Manager.
   if (kind === "reminder" && (offset === 5 || offset === 2)) {
     const studio = await getStudio(studioId);
     if (studio) {
@@ -210,10 +234,11 @@ async function queueAssigned(studioId: string, shootId: string, memberId: string
                 ON CONFLICT(shoot_id, member_id, kind, offset_days, shoot_date) DO NOTHING`, crypto.randomUUID(), studioId, shootId, memberId, shoot.date, now.toISOString(), a.phone, a.name, m.template, JSON.stringify(m.params), m.text, now.toISOString(), now.toISOString()));
 }
 
+/** Make the job list for one shoot match its team and the studio's rules. Sent messages are never touched. */
 export async function rebuildShoot(shootId: string, now = clockNow()) {
   const { shoot, team } = await shootContext(shootId);
   if (!shoot || shoot.cancelled) return;
-  if (shoot.date < istToday(now)) return;
+  if (shoot.date < istToday(now)) return; // past shoots get no reminders
   const rules = await getRules(shoot.studio_id);
   const stamp = now.toISOString();
   await tx(async () => {
@@ -241,6 +266,8 @@ export async function rebuildStudio(studioId: string, now = clockNow()) {
   const rows = (await qrows("SELECT id FROM shoots WHERE studio_id = ? AND cancelled = 0 AND date >= ?", studioId, istToday(now))) as { id: string }[];
   for (const r of rows) await rebuildShoot(r.id, now);
 }
+
+// ---------- jobs list + manual actions ----------
 
 export interface JobRow {
   id: string; studio_id: string; shoot_id: string; member_id: string; kind: string; offset_days: number; shoot_date: string; send_at: string;
@@ -281,6 +308,9 @@ export async function jobAction(studioId: string, id: string, action: "retry" | 
   return (await qrow("SELECT * FROM jobs WHERE id = ?", id));
 }
 
+// ---------- worker ----------
+
+/** Send every job whose time has come. Safe to run from several places: each job is claimed atomically. */
 export async function tick(now = clockNow()) {
   const due = (await qrows("SELECT id FROM jobs WHERE status = 'queued' AND send_at <= ? ORDER BY send_at LIMIT 50", now.toISOString())) as { id: string }[];
   const out = { picked: 0, sent: 0, failed: 0, retried: 0, cancelled: 0, skipped: 0, paused: 0 };
@@ -290,11 +320,12 @@ export async function tick(now = clockNow()) {
     const owner = (await qrow("SELECT studio_id FROM jobs WHERE id = ?", id)) as { studio_id: string } | undefined;
     if (owner && await isPaused(owner.studio_id)) { out.paused++; continue; }
     const claim = (await qrun("UPDATE jobs SET status='sending', updated_at=? WHERE id=? AND status='queued'", now.toISOString(), id));
-    if (Number(claim.changes) !== 1) continue;
+    if (Number(claim.changes) !== 1) continue; // another worker took it
     out.picked++;
     const job = (await qrow("SELECT * FROM jobs WHERE id = ?", id)) as unknown as JobRow;
     const finish = async (status: string, err: string | null) => (await qrun("UPDATE jobs SET status=?, last_error=?, updated_at=? WHERE id=?", status, err, now.toISOString(), id));
 
+    // re-check right before sending
     const { shoot, team } = await shootContext(job.shoot_id);
     const member = team.find((t) => t.member_id === job.member_id);
     if (job.kind !== "test") {
@@ -308,6 +339,7 @@ export async function tick(now = clockNow()) {
       }
     }
     const settings = await getSettings(job.studio_id);
+    // build the message from the latest shoot, member and studio details, so last-minute edits are included
     let msg = { template: job.template, params: JSON.parse(job.params) as string[], text: job.text };
     if (shoot && member && job.kind !== "test") {
       msg = await buildMessage(job.studio_id, shoot, member, job.kind, job.offset_days);
@@ -327,6 +359,8 @@ export async function tick(now = clockNow()) {
   }
   return out;
 }
+
+// ---------- test message + webhook ----------
 
 export async function sendTest(studioId: string, to: string) {
   const s = await getSettings(studioId);
@@ -353,7 +387,7 @@ export async function applyStatusUpdates(statuses: { id: string; status: string;
 
 export async function verifySignature(studioId: string, raw: string, header: string | null) {
   const secret = (await getSettings(studioId)).appSecret;
-  if (!secret) return true;
+  if (!secret) return true; // not configured — accept (set the App Secret in production)
   if (!header?.startsWith("sha256=")) return false;
   const expected = crypto.createHmac("sha256", secret).update(raw).digest("hex");
   const got = header.slice(7);

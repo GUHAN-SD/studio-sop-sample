@@ -1,3 +1,4 @@
+// Expenses, team payouts, finance reports and the dashboard numbers.
 import { z } from "zod";
 import type { Activity, AppNotification, Expense, Handover, Lead, Member, MessageLog, Project } from "../domain/types.js";
 import { paymentDue, projectMoney } from "../domain/rules.js";
@@ -13,9 +14,10 @@ export const ExpenseInput = z.object({
   projectId: zId.nullable().default(null), eventId: zId.optional(),
   category: z.string().trim().min(1).max(40), amount: z.number().positive("Amount must be more than ₹0").max(10_000_000),
   memberId: zId.optional(), note: z.string().trim().max(300).optional(), date: zDate.optional(), recurring: z.boolean().optional(),
-  receipt: z.string().max(900_000).optional(), receiptName: z.string().trim().max(120).optional(),
+  receipt: z.string().max(900_000).optional(), receiptName: z.string().trim().max(120).optional(), // Ch 17 Expense.receipt
 });
 
+/** Ch 13.3: a Completed project's P&L is locked — no expense can be added, changed or removed until the owner reopens it. */
 export async function assertNotLocked(c: Ctx, projectId?: string | null) {
   if (!projectId) return;
   const p = await c.docs.get<Project>("projects", projectId);
@@ -37,6 +39,7 @@ export async function createExpense(c: Ctx, raw: unknown): Promise<Expense> {
   const x = parse(ExpenseInput, raw);
   const office = ["owner", "admin", "staff"].includes(c.user.role);
   if (!office) {
+    // crew claim: only for a project they worked on, always starts as "submitted"
     if (c.user.role !== "crew") throw forbidden();
     if (!x.projectId) throw forbidden("Crew can claim expenses only against a project");
     const p = await c.docs.get<Project>("projects", x.projectId);
@@ -66,6 +69,7 @@ export async function deleteExpense(c: Ctx, id: string) {
   await c.docs.remove("expenses", id);
 }
 
+// ---------- team payouts (what each person earns for their shoots) ----------
 export async function payouts(c: Ctx, f: { memberId?: string; from?: string; to?: string } = {}) {
   const memberId = c.user.role === "crew" ? c.user.memberId : f.memberId;
   const rows: { projectId: string; client: string; eventId: string; event: string; date: string; slotId: string; memberId: string; member: string; payout: number; advance: number; paid: boolean }[] = [];
@@ -90,6 +94,7 @@ export async function markPayout(c: Ctx, projectId: string, eventId: string, slo
   return next;
 }
 
+// ---------- reports ----------
 export async function financeReport(c: Ctx, f: { from?: string; to?: string } = {}) {
   feature(c, "finance", "Finance & reports");
   const from = f.from ?? addDays(today(), -180), to = f.to ?? today();
@@ -111,6 +116,7 @@ export async function financeReport(c: Ctx, f: { from?: string; to?: string } = 
   };
 }
 
+// ---------- dashboard ----------
 export async function dashboard(c: Ctx) {
   const t = today();
   const snap = await snapshot(c);
@@ -142,6 +148,7 @@ export async function dashboard(c: Ctx) {
   };
 }
 
+// ---------- notifications / activity / messages ----------
 export const listNotifications = async (c: Ctx, limit = 100) => (await c.docs.list<AppNotification>("notifications")).slice(0, limit);
 export async function markAllRead(c: Ctx) { for (const n of await c.docs.list<AppNotification>("notifications")) if (!n.read) await c.docs.put("notifications", { ...n, read: true }); }
 export const listActivity = async (c: Ctx, limit = 200) => (await c.docs.list<Activity>("activities")).slice(0, limit);
@@ -153,5 +160,5 @@ export async function markMessage(c: Ctx, id: string, status: MessageLog["status
   if (!["queued", "sent", "failed"].includes(status)) throw badRequest("Unknown status");
   const m = await c.docs.get<MessageLog>("messages", id);
   if (!m) throw notFound("Message not found");
-  return (await c.docs.patch<MessageLog>("messages", id, { status }))!;
+  return (await c.docs.patch<MessageLog>("messages", id, { status }))!; // "sent" = owner tapped the wa.me link
 }

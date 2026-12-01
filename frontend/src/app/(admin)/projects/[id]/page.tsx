@@ -168,6 +168,7 @@ function BookingDetailContent() {
     );
   }
 
+  // Compute ordered tabs, hidden tabs, and skipped tabs
   const orderedIds: string[] = (() => {
     const base = p.workflowOrder && p.workflowOrder.length > 0
       ? [...p.workflowOrder]
@@ -210,7 +211,7 @@ function BookingDetailContent() {
       if (set.has(tabId)) {
         set.delete(tabId);
       } else {
-        if (visibleTabs.length <= 1) return;
+        if (visibleTabs.length <= 1) return; // keep at least 1 tab visible
         set.add(tabId);
       }
       proj.hiddenTabs = Array.from(set);
@@ -452,6 +453,7 @@ function BookingDetailContent() {
       />
 
       <div className="mx-auto max-w-[1320px] space-y-6 px-5 pt-6 sm:px-8">
+        {/* Optional Inline Booking Title/Number Editor */}
         {editingHeader && (
           <div className="flex flex-wrap items-center gap-2.5 rounded-2xl border border-[#E7D6C1] bg-[#FAF6F0] p-4">
             <input
@@ -483,6 +485,7 @@ function BookingDetailContent() {
           </div>
         )}
 
+        {/* CUSTOMIZE WORKFLOW DRAWER */}
         {customizeOpen && (
           <div className="rounded-[24px] border border-[#E7D6C1] bg-[#FAF6F0] p-5 shadow-md">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -599,6 +602,7 @@ function BookingDetailContent() {
           </div>
         )}
 
+        {/* OMNI WORKFLOW PILL TRAY */}
         <div className="no-scrollbar overflow-x-auto">
           <div className="omni-card inline-flex min-w-max items-center gap-1 rounded-full p-1.5">
             {visibleTabs.map((tab) => {
@@ -633,6 +637,7 @@ function BookingDetailContent() {
           </div>
         </div>
 
+        {/* ACTIVE TAB CONTENT */}
         <div>
           {currentTabId === "event_details" && <EventDetailsTab p={p} />}
           {currentTabId === "event_days" && <EventDaysTab p={p} />}
@@ -650,6 +655,7 @@ function BookingDetailContent() {
           )}
         </div>
 
+        {/* BOTTOM WORKFLOW NAVIGATION & QUICK REORDER BAR */}
         <div className="omni-card flex flex-wrap items-center justify-between gap-3 rounded-[24px] px-6 py-3.5">
           <div className="flex items-center gap-2">
             <button
@@ -720,6 +726,7 @@ function BookingDetailContent() {
         </div>
       </div>
 
+      {/* PRINTABLE DOCUMENT PREVIEW MODAL (Quotation / Invoice / Event Brief) */}
       {docModal && (
         <BookingDocumentModal
           project={p}
@@ -802,6 +809,7 @@ function BookingDocumentModal({
           </div>
         </div>
 
+        {/* Event Days */}
         <div className="space-y-4">
           <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
             Event Schedule &amp; Crew Coverage
@@ -834,6 +842,7 @@ function BookingDocumentModal({
             </div>
           ))}
 
+          {/* Deliverables */}
           <div>
             <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-400">
               Deliverables ({p.deliverables.length})
@@ -850,6 +859,7 @@ function BookingDocumentModal({
             </div>
           </div>
 
+          {/* Financials for Quotation & Invoice */}
           {kind !== "brief" && (
             <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-2 text-sm">
               <div className="flex justify-between">
@@ -881,6 +891,7 @@ function BookingDocumentModal({
             </div>
           )}
 
+          {/* Terms & Conditions (shown in Quotation) */}
           {kind === "quotation" && terms.length > 0 && (
             <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
               <h3 className="mb-2.5 text-xs font-bold uppercase tracking-wider text-slate-500">
@@ -901,6 +912,7 @@ function BookingDocumentModal({
             </div>
           )}
 
+          {/* Client Requests & Internal Notes included in PDF */}
           {pdfNotes.length > 0 && (
             <div>
               <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-400">

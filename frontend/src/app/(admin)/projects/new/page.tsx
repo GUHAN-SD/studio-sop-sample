@@ -1,4 +1,5 @@
 "use client";
+// Leads & Sales / Project Management → New quotation (4 steps): Lead → Event Days & Coverage → Deliverables & Extras → Pricing & Terms.
 import * as React from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -25,6 +26,7 @@ const STEPS = [
 type Trigger = NonNullable<Milestone["trigger"]>;
 const TRIGGER_LABEL: Record<Trigger, string> = { booking: "At Booking", before_event: "Before Event", after_event: "After Event", delivery: "On Delivery" };
 const TRIGGER_UNLOCK: Record<Trigger, string> = { booking: MILESTONE_UNLOCKS[0], before_event: MILESTONE_UNLOCKS[1], after_event: MILESTONE_UNLOCKS[2], delivery: MILESTONE_UNLOCKS[3] };
+/** Older milestone lists carry no trigger: the usual order (booking, shoot day, after editing, delivery) is assumed. */
 const withTriggers = (list: Milestone[]): Milestone[] => list.map((m, i) => m.trigger ? m : { ...m, trigger: (["booking", "before_event", "after_event", "delivery"] as Trigger[])[Math.min(i, 3)], days: m.days ?? (i === 2 ? 30 : 0) });
 const pill = "rounded-full";
 const num = (v: string) => (v === "" ? 0 : Math.max(0, Number(v) || 0));
@@ -40,12 +42,12 @@ function NewQuotationPage() {
   const s = useStore();
   const leadId = searchParams.get("leadId") || searchParams.get("lead");
   const stepParam = searchParams.get("step");
-  const proposalId = searchParams.get("proposalId");
+  const proposalId = searchParams.get("proposalId"); // edit mode: open an existing quotation in this same flow
   const returnTo = searchParams.get("returnTo");
   const [currentStep, setCurrentStep] = React.useState(1);
   const editProp = proposalId ? s.proposals.find((x) => x.id === proposalId) : undefined;
   const editProj = editProp?.projectId ? s.projects.find((x) => x.id === editProp.projectId) : undefined;
-  const legacy = !!editProp && !editProp.builder?.v2;
+  const legacy = !!editProp && !editProp.builder?.v2; // quotation made before the 4-step builder: its price and crew lines stay as they were
   const filled = React.useRef(false);
   const crewRoles = s.crewRoles;
   const catalog = useCatalog();
@@ -55,17 +57,20 @@ function NewQuotationPage() {
   const [termsOpen, setTermsOpen] = React.useState(false);
   const [payOpen, setPayOpen] = React.useState(true);
 
+  // 1. Lead
   const [clientName, setClientName] = React.useState("");
   const [clientPhone, setClientPhone] = React.useState("");
   const [clientEmail, setClientEmail] = React.useState("");
   const [occasion, setOccasion] = React.useState("Wedding");
   const [address, setAddress] = React.useState("");
 
+  // role lookups (a custom role created a moment ago is not in the store snapshot yet)
   const fresh = React.useRef<Record<string, { id: string; name: string; single: number; full: number; payout: number }>>({});
   const roleOf = (id?: string) => (id ? crewRoles.find((r) => r.id === id) ?? fresh.current[id] : undefined);
   const roleByName = (name: string) => crewRoles.find((r) => r.name.toLowerCase() === name.trim().toLowerCase()) ?? Object.values(fresh.current).find((r) => r.name.toLowerCase() === name.trim().toLowerCase());
   const rateFor = (roleId: string | undefined, dayType: "half" | "full") => { const r = roleOf(roleId); return r ? (dayType === "half" ? r.single : r.full) : 0; };
 
+  /** Usual crew for a new day: the event-type template if there is one, otherwise the four main camera roles. */
   const seedCoverage = (name?: string): CoverageLine[] => {
     const et = name ? s.eventTypes.find((x) => name.toLowerCase().includes(x.name.toLowerCase().split(" ")[0])) : undefined;
     const fromTpl = (et?.production ?? []).filter((r) => r.enabled !== false && crewRoles.some((c) => c.id === r.roleId));
@@ -76,6 +81,7 @@ function NewQuotationPage() {
   };
   const newDay = (date: string, name = "", venue = ""): ProjectEvent => ({ id: uid("pe"), name: name || "Event day", date, venue, dayType: "full", functions: [{ id: uid("fn"), name, start: "", end: "" }], coverage: undefined, slots: [] });
 
+  // 2. Event days
   const [events, setEvents] = React.useState<ProjectEvent[]>(() => [newDay(addDays(TODAY, 14))]);
   const normalize = (e: ProjectEvent): ProjectEvent => {
     const f = e.functions ?? [];
@@ -84,12 +90,14 @@ function NewQuotationPage() {
   };
   const patchDay = (id: string, fn: (e: ProjectEvent) => ProjectEvent) => setEvents((evs) => evs.map((e) => (e.id === id ? normalize(fn(e)) : e)));
 
+  // first load: give a brand-new quotation its usual coverage lines once the crew roles are available
   React.useEffect(() => {
     if (editProp || !crewRoles.length) return;
     setEvents((evs) => (evs.some((e) => !e.coverage) ? evs.map((e) => (e.coverage ? e : { ...e, coverage: seedCoverage(e.functions?.[0]?.name) })) : evs));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [crewRoles.length, editProp?.id]);
 
+  // Pre-populate when opened from a lead
   React.useEffect(() => {
     if (leadId && !editProp) {
       const lead = s.leads.find((l) => l.id === leadId);
@@ -106,6 +114,7 @@ function NewQuotationPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [leadId, stepParam, s.leads.length]);
 
+  /** Keep the crew slots of a day in step with its coverage lines (people already allocated are kept). */
   const syncSlots = (ev: ProjectEvent): ProjectEvent => {
     const keep = ev.slots.filter((x) => !x.id.startsWith("cv_"));
     const have = ev.slots.filter((x) => x.id.startsWith("cv_"));
@@ -119,7 +128,7 @@ function NewQuotationPage() {
   };
   const covSig = events.map((e) => `${e.id}:${(e.coverage ?? []).map((c) => `${c.id}-${c.roleId ?? ""}-${c.qty}`).join(",")}`).join("|");
   React.useEffect(() => {
-    if (legacy) return;
+    if (legacy) return; // old quotation: keep its crew slots as they are
     setEvents((evs) => {
       const next = evs.map(syncSlots);
       const same = next.every((n, i) => n.slots.length === evs[i].slots.length && n.slots.every((x, k) => x.id === evs[i].slots[k].id && x.roleId === evs[i].slots[k].roleId));
@@ -128,6 +137,7 @@ function NewQuotationPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [covSig, legacy]);
 
+  /** A coverage line typed as free text becomes a real crew role (so it can be allocated and paid). */
   const resolveCustom = (c: CoverageLine): CoverageLine => {
     const name = (c.custom ?? "").trim();
     if (c.roleId || !name) return c;
@@ -153,6 +163,7 @@ function NewQuotationPage() {
   const setCov = (dayId: string, covId: string, patch: Partial<CoverageLine>) => patchDay(dayId, (e) => ({ ...e, coverage: (e.coverage ?? []).map((c) => (c.id === covId ? { ...c, ...patch } : c)) }));
   const addCov = (dayId: string) => patchDay(dayId, (e) => ({ ...e, coverage: [...(e.coverage ?? []), { id: uid("cv"), custom: "", dayType: "full", qty: 1, price: 0 }] }));
   const delCov = (dayId: string, covId: string) => patchDay(dayId, (e) => ({ ...e, coverage: (e.coverage ?? []).filter((c) => c.id !== covId) }));
+  /** Typing a name: an exact crew-role name picks that role (and its rate), anything else stays a free-text item. */
   const typeRole = (dayId: string, c: CoverageLine, text: string) => {
     const r = roleByName(text);
     if (r) setCov(dayId, c.id, { roleId: r.id, custom: "", price: !c.price || c.price === rateFor(c.roleId, c.dayType) ? rateFor(r.id, c.dayType) : c.price });
@@ -166,12 +177,13 @@ function NewQuotationPage() {
     return { ...e, sde: true, slots: [...keep, ...add] };
   });
 
+  // 3. Deliverables (catalogue) + custom + extra charges
   const [picked, setPicked] = React.useState<Record<string, CatChoice>>({});
   const [separateCrew] = React.useState<Record<string, boolean>>({});
   const [priceOv, setPriceOv] = React.useState<Record<string, number>>({});
   const [customDl, setCustomDl] = React.useState<CustomDl[]>([]);
   const [extras, setExtras] = React.useState<Extra[]>([]);
-  const shown = catalog.filter((i) => !i.teamRole);
+  const shown = catalog.filter((i) => !i.teamRole); // crew services are priced in Event Days & Coverage
   const chosen = shown.filter((i) => picked[i.id]);
   const choiceOf = (i: CatItem): CatChoice => picked[i.id] ?? { itemId: i.id, qty: i.qty ?? 1, sheets: i.sheets, people: i.teamCount ?? 1 };
   const togglePick = (i: CatItem) => setPicked((p) => { const n = { ...p }; if (n[i.id]) delete n[i.id]; else n[i.id] = { itemId: i.id, qty: i.qty ?? 1, sheets: i.sheets, people: i.teamCount ?? 1, padId: i.pads?.[0]?.id, box: false }; return n; });
@@ -181,6 +193,7 @@ function NewQuotationPage() {
   const dlSum = chosen.reduce((a, i) => a + lineAmt(i), 0);
   const dlPct = discountPctFor(chosen.length);
 
+  // 4. Pricing & terms
   const [bufferOn, setBufferOn] = React.useState(false);
   const [bufferPct, setBufferPct] = React.useState(s.business.markupPct || 10);
   const [discountOn, setDiscountOn] = React.useState(false);
@@ -201,14 +214,15 @@ function NewQuotationPage() {
   const extrasSum = extras.reduce((a, x) => a + x.amount, 0);
   const calc = legacyBase ?? covSum + dlSum + customSum + extrasSum;
   const bufferAmt = bufferOn ? Math.round((calc * bufferPct) / 100) : 0;
-  const basePrice = calc + bufferAmt;
+  const basePrice = calc + bufferAmt; // quoted price before discount (the project's budget)
   const discount = discountOn ? Math.min(Math.max(0, discountAmt), basePrice) : 0;
   const subtotal = basePrice - discount;
   const gstAmt = gstMode === "excl" ? Math.round((subtotal * gstRate) / 100) : 0;
   const gstIncl = gstMode === "incl" ? Math.round(subtotal - subtotal / (1 + gstRate / 100)) : 0;
-  const netPrice = subtotal + gstAmt;
+  const netPrice = subtotal + gstAmt; // what the client pays
   const balanceDue = Math.max(0, netPrice - advanceAmt);
 
+  // package discount follows how many deliverables are chosen, until the user edits the discount themselves
   React.useEffect(() => {
     if (priceTouched || legacy) return;
     const d = Math.round((dlSum * dlPct) / 100);
@@ -219,6 +233,7 @@ function NewQuotationPage() {
   }, [dlSum, dlPct, priceTouched]);
   React.useEffect(() => { if (!advTouched) setAdvanceAmt(Math.round(netPrice * ((ms[0]?.pct ?? 0) / 100))); }, [netPrice, advTouched, ms]);
 
+  // Edit mode: fill every step from the saved quotation (and its project) once.
   React.useEffect(() => {
     if (!editProp || filled.current) return;
     filled.current = true;
@@ -286,6 +301,7 @@ function NewQuotationPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editProp?.id, editProj?.id]);
 
+  /** Payment schedule (Ch 4.3): every split has a trigger (at booking, before / after the event, on delivery). The last split takes whatever is left. */
   const dueFor = (m: Milestone, evs: ProjectEvent[]): string => {
     const dates = evs.map((e) => e.date).filter(Boolean).sort();
     const first = dates[0] ?? TODAY;
@@ -319,6 +335,7 @@ function NewQuotationPage() {
     ...customDl.filter((d) => d.name.trim()).map((d) => ({ id: uid("del"), name: d.qty > 1 ? `${d.name.trim()} × ${d.qty}` : d.name.trim(), kind: "photo" as DeliverableKind, units: d.qty, unitLabel: "Item", mode: "Google Drive", due: addDays(lastShoot, 30) })),
   ];
 
+  /** Booking changes on the project: the discount is negative, GST (if added on top) positive, so budget + changes = what the client pays. */
   const buildChanges = (firstId?: string) => [
     ...(discount > 0 ? [{ id: firstId ?? uid("ch"), desc: discountReason || "Package discount", delta: -discount, date: TODAY }] : []),
     ...(gstAmt > 0 ? [{ id: uid("ch"), desc: `GST ${gstRate}%`, delta: gstAmt, date: TODAY }] : []),
@@ -361,6 +378,7 @@ function NewQuotationPage() {
     return `Q-${yr}-${String(maxQ + 1).padStart(3, "0")}`;
   };
 
+  /** Edit mode: save the changes onto the SAME quotation (new version) and its project. Nothing new is created. */
   const saveQuotationEdit = (mode: "finish" | "continue" = "finish") => {
     if (!editProp || !checkReady()) return;
     const evs = legacy ? events : commitCustoms(events);
@@ -493,7 +511,7 @@ function NewQuotationPage() {
       stage: "booked",
       state: "active",
       finalDue: "after_editing",
-      budget: basePrice,
+      budget: basePrice, // quoted price before discount; discount (and GST) are the booking changes below (Ch 14.1)
       events: evs,
       advance: { amount: advanceAmt, status: "paid", paidDate: TODAY },
       schedule: buildSchedule(evs),
@@ -602,6 +620,7 @@ function NewQuotationPage() {
       />
 
       <div className="mx-auto max-w-[1200px] px-5 pt-6 sm:px-8">
+        {/* Cloudboard Stepper */}
         <div className="mb-6 flex items-center overflow-x-auto rounded-[22px] border border-[#E7D6C1] bg-[#FAF6F0] p-4">
           {STEPS.map((st, idx) => {
             const active = currentStep === st.id;
@@ -653,6 +672,7 @@ function NewQuotationPage() {
 
         <div className="w-full">
         <div className="min-w-0 space-y-5">
+          {/* STEP 1: LEAD */}
           {currentStep === 1 && (
             <Card className="space-y-4 rounded-3xl p-6">
               <div><h2 className="text-base font-bold text-ink">Lead</h2><p className="text-xs text-muted">Client contact details and the occasion</p></div>
@@ -670,6 +690,7 @@ function NewQuotationPage() {
             </Card>
           )}
 
+          {/* STEP 2: EVENT DAYS & COVERAGE */}
           {currentStep === 2 && (
             <>
               {events.map((ev, di) => (
@@ -763,6 +784,7 @@ function NewQuotationPage() {
             </>
           )}
 
+          {/* STEP 3: DELIVERABLES & EXTRAS */}
           {currentStep === 3 && (
             <>
               <Card className="space-y-3 rounded-3xl p-6">
@@ -866,6 +888,7 @@ function NewQuotationPage() {
                 <Button type="button" variant="secondary" size="sm" className="mt-2 rounded-full" icon={<Plus size={14} />} onClick={() => setExtras((l) => [...l, { id: uid("ex"), label: "", amount: 0 }])}>Add Extra Charge</Button>
               </Card>
 
+              {/* Allocate team: optional, now or later */}
               <Card className="rounded-3xl p-0">
                 <button type="button" onClick={() => setTeamOpen((v) => !v)} className="flex w-full items-center justify-between gap-3 p-6 text-left">
                   <div><div className="text-base font-bold text-ink">Allocate team <span className="text-xs font-medium text-muted">(optional)</span></div><p className="text-xs text-muted">Pick the crew now, or skip and allocate later from the project.</p></div>
@@ -948,6 +971,7 @@ function NewQuotationPage() {
             </>
           )}
 
+          {/* STEP 4: PRICING & TERMS */}
           {currentStep === 4 && (
             <>
               <Card className="space-y-4 rounded-3xl p-6">
@@ -1043,6 +1067,7 @@ function NewQuotationPage() {
             </>
           )}
 
+          {/* Navigation */}
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
             <button
               type="button"

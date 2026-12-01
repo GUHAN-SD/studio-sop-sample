@@ -163,6 +163,7 @@ function HandoverGalleryInner() {
     [lowResFiles]
   );
 
+  // Auto-reset `batch` to "all" if switching to Photos/Videos when the selected batch has 0 items of that type
   React.useEffect(() => {
     if ((tab === "photo" || tab === "video") && batch !== "all") {
       const totalKind = live.filter((f) => f.type === tab).length;
@@ -370,6 +371,7 @@ function HandoverGalleryInner() {
 
       <div className="px-5 pb-12 pt-5 sm:px-8">
         <div className="omni-card mx-auto max-w-[1440px] overflow-hidden rounded-[28px]">
+          {/* Omni Frosted Gallery Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] bg-white/45 px-5 py-3.5 backdrop-blur-md dark:bg-[#151925]/65 sm:px-6">
             <div className="omni-well flex flex-wrap items-center gap-1 rounded-full p-1">
               {tabPill("photo", "Photos", nP, "omni-tag-violet")}
@@ -457,6 +459,7 @@ function HandoverGalleryInner() {
             </div>
           </div>
 
+          {/* Omni Gallery Grid Body */}
           <div className="p-5 sm:p-6">
             {tab === "lowres_photo" ? (
               <LowResThumbGrid files={lowResPhotos} full />

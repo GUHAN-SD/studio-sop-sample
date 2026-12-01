@@ -1,5 +1,7 @@
 import express, { type ErrorRequestHandler, type Request } from "express";
 import cors from "cors";
+import { driveScope } from "../services/drive-ctx.js";
+import { driveApi, driveCallback } from "./routes/drive.js";
 import { config } from "../config.js";
 import { HttpError, notFound } from "../lib/errors.js";
 import { authn, planGate, office } from "./middleware.js";
@@ -22,22 +24,26 @@ export function buildApp() {
   app.use((_req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
-    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Cache-Control", "no-store"); // API answers are private and change often
     next();
   });
+  // keep the exact bytes: Meta and Razorpay sign the raw body
   app.use(express.json({ limit: "12mb", verify: (req, _res, buf) => { (req as Request & { rawBody?: string }).rawBody = buf.toString("utf8"); } }));
 
   const v1 = express.Router();
-  v1.get("/media/:token", (req, res) => { void serveMedia(req, res); });
-  v1.get("/media-zip/:token", (req, res) => { void serveZipArchive(req, res); });
+  v1.use(driveScope); // per-request memory of which studio's Drive to use
+  v1.get("/drive/callback", (req, res) => { void driveCallback(req, res); }); // Google sends the owner back here
+  v1.get("/media/:token", (req, res) => { void serveMedia(req, res); }); // signed, expiring photo/video links (no login — the token is the key)
+  v1.get("/media-zip/:token", (req, res) => { void serveZipArchive(req, res); }); // expiring full-folder zip stream
   v1.use("/auth", auth);
   v1.use("/public", pub);
   v1.use("/admin", admin);
   v1.use("/billing", billing);
   v1.use(system);
+  // everything below needs a signed-in user AND a plan that has not run out
   v1.use(authn, planGate);
-  v1.use(["/leads", "/sales", "/proposals"], office);
-  v1.use(sales, projects, back);
+  v1.use(["/leads", "/sales", "/proposals"], office); // the sales screens are for owner + staff only
+  v1.use(sales, projects, back, driveApi);
   app.use("/api/v1", v1);
 
   app.use((_req, _res, next) => next(notFound("No such endpoint")));

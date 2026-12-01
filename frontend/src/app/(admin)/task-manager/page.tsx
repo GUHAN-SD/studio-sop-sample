@@ -1,4 +1,6 @@
 "use client";
+// Task manager: booked projects → who does what. Production = the crew slots of each shoot (from Requirements),
+// Post-production = editing work. The calendar shows the shoot dates so you can see who is already busy before assigning.
 import * as React from "react";
 import { CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight, ClipboardList, Film, Package, Pencil, Search, Trash2, Users } from "lucide-react";
 import { useStore, isMemberQualifiedForRole, nextEvent } from "@/lib/store";
@@ -9,11 +11,11 @@ import { Button, EmptyState, Modal, toast } from "@/components/ui";
 import { CrewSchedulingTab } from "@/components/project/booking-tabs/crew-scheduling-tab";
 import { PostProductionTab } from "@/components/project/booking-tabs/post-production-tab";
 import {
-  ProjectManagementNav,
   CloudboardProjectHeader,
   CloudboardPillTabs,
   CloudboardClientTile,
 } from "@/components/layout/project-management-nav";
+import { ProductionNav } from "@/components/layout/production-nav";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const DAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
@@ -42,7 +44,7 @@ export default function TaskManagerPage() {
   const [cm, setCm] = React.useState<{ y: number; m: number } | null>(null);
 
   const roleName = (id: string) => s.crewRoles.find((r) => r.id === id)?.name ?? "Crew";
-  const active = s.projects.filter((p) => p.state === "active" && p.stage === "booked");
+  const active = s.projects.filter((p) => p.state === "active" && p.stage === "booked"); // production work starts once a project is Booked
   const withTasks = s.projects.filter((p) => p.state === "active" && (p.stage === "booked" || s.tasks.some((tk) => tk.projectId === p.id)));
 
   const prod: ProdRow[] = active.flatMap((p) => p.events.filter((e) => !e.cancelled).flatMap((e) => e.slots.map((sl) => ({
@@ -54,6 +56,7 @@ export default function TaskManagerPage() {
     return { key: t.id, taskId: t.id, client: p?.clientName ?? "—", title: t.title, shootDate: ev?.date ?? p?.events[0]?.date ?? "", due: t.due, start: t.start, editorId: t.editorId, status: t.status };
   }).filter((t) => withTasks.some((p) => p.clientName === t.client));
 
+  // who is on which shoot day (a person can't be in two places)
   const busyOn = (memberId: string, date: string, exceptKey?: string) =>
     prod.find((r) => r.memberId === memberId && r.date === date && r.key !== exceptKey);
 
@@ -80,6 +83,7 @@ export default function TaskManagerPage() {
   const postList = post.filter((r) => (state === "all" || (state === "open" ? !r.editorId : !!r.editorId)) && (!day || r.shootDate === day || r.due === day) && match(r.client + r.title))
     .sort((a, b) => (a.due ?? a.shootDate).localeCompare(b.due ?? b.shootDate));
 
+  // calendar
   const first = new Date(y, m, 1).getDay();
   const dim = new Date(y, m + 1, 0).getDate();
   const cells: (number | null)[] = [...Array(first).fill(null), ...Array.from({ length: dim }, (_, i) => i + 1)];
@@ -88,6 +92,7 @@ export default function TaskManagerPage() {
   const shift = (d: number) => { const dt = new Date(y, m + d, 1); setY(dt.getFullYear()); setM(dt.getMonth()); };
   const eligible = (r: ProdRow): Member[] => s.members.filter((mm) => mm.isCrew && (r.memberId === mm.id || isMemberQualifiedForRole(mm, r.roleId, r.roleName)));
 
+  // team on a given day: busy (with the shoot) or free
   const crewDay = (k: string) => s.members.filter((mm) => mm.isCrew && mm.status !== "inactive").map((mm) => ({ mm, busy: prod.find((r) => r.memberId === mm.id && r.date === k) }));
   const groupBy = <T extends { client: string }>(rows: T[]) => { const g: { client: string; rows: T[] }[] = []; rows.forEach((r) => { const x = g.find((y) => y.client === r.client); if (x) x.rows.push(r); else g.push({ client: r.client, rows: [r] }); }); return g; };
   const projectOf = (name: string) => active.find((p) => p.clientName === name);
@@ -114,7 +119,7 @@ export default function TaskManagerPage() {
       />
 
       <div className="space-y-5 px-5 pt-5 sm:px-8">
-        <ProjectManagementNav />
+        <ProductionNav />
 
         <div className="space-y-4 rounded-[24px] border border-[#E7D6C1] bg-white p-5 shadow-[0_14px_34px_-16px_rgba(28,13,6,0.08)]">
           <CloudboardPillTabs<Dept>
@@ -551,6 +556,7 @@ export default function TaskManagerPage() {
               </>
             }
           >
+            {/* Switcher between Production (Crew Scheduling) & Post-Production */}
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-page/60 px-3.5 py-2.5">
               <div className="flex items-center gap-2">
                 <button

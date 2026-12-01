@@ -1,6 +1,8 @@
+// Ch 10–12 helpers: deadline plan, album templates, editor workload, correction summary.
 import { addDays } from "../lib/dates.js";
 import type { AlbumTemplate, DeadlineItem, Member, Project, ProofComment, Task, TaskStatus } from "./types.js";
 
+/** Ch 10.2 suggested defaults (relative to D = last event day). */
 export const DEFAULT_DEADLINE_PLAN: DeadlineItem[] = [
   { key: "reels", label: "Reels", base: "D", days: 2, note: "D (evening) to D+2 — fast social sharing" },
   { key: "teaser", label: "Teaser", base: "D", days: 5 },
@@ -12,8 +14,10 @@ export const DEFAULT_DEADLINE_PLAN: DeadlineItem[] = [
 
 export const planOf = (biz: { deadlinePlan?: DeadlineItem[] }, p?: Project) => p?.deadlinePlan?.length ? p.deadlinePlan : biz.deadlinePlan?.length ? biz.deadlinePlan : DEFAULT_DEADLINE_PLAN;
 
+/** D = the last event day of the project (cancelled shoots ignored). */
 export const lastEventDay = (p: Project) => p.events.filter((e) => !e.cancelled && e.date).map((e) => e.date).sort().pop();
 
+/** Which plan row a task belongs to. */
 export const planKey = (t: Pick<Task, "title" | "kind">): string | null => {
   const n = t.title.toLowerCase();
   if (/reel/.test(n)) return "reels";
@@ -23,6 +27,7 @@ export const planKey = (t: Pick<Task, "title" | "kind">): string | null => {
   return null;
 };
 
+/** Due date for a task from the plan; `start` is the date album design starts (no longer set by anything). */
 export const planDue = (plan: DeadlineItem[], t: Pick<Task, "title" | "kind">, p: Project, start?: string): string | undefined => {
   const key = planKey(t); const item = plan.find((x) => x.key === key);
   if (!item) return undefined;
@@ -32,6 +37,7 @@ export const planDue = (plan: DeadlineItem[], t: Pick<Task, "title" | "kind">, p
   return undefined;
 };
 
+/** Post-production type of an editor (Ch 10.1 filter), worked out from the role label. */
 export type PostType = "video" | "album" | "retouch";
 export const POST_TYPES: { value: PostType; label: string }[] = [{ value: "video", label: "Video editor" }, { value: "album", label: "Album designer" }, { value: "retouch", label: "Retoucher" }];
 export const postTypesOf = (m: Member): PostType[] => {
@@ -43,11 +49,13 @@ export const postTypesOf = (m: Member): PostType[] => {
 };
 export const typeForKind = (k: Task["kind"]): PostType => (k === "album" || k === "frame" ? "album" : k === "retouch" || k === "photo" ? "retouch" : "video");
 
+/** Open tasks + due dates per editor, so the admin can balance work. */
 export const workload = (tasks: Task[], memberId: string) => {
   const open = tasks.filter((t) => t.editorId === memberId && t.status !== "done");
   return { count: open.length, dues: open.map((t) => t.due).filter(Boolean).sort() as string[] };
 };
 
+/** Editing board columns (Ch 10.4) derived from the task state. */
 export type Column = "upcoming" | "to_edit" | "editing" | "internal" | "sent" | "changes" | "approved" | "done";
 export const COLUMNS: { key: Column; label: string; help: string }[] = [
   { key: "upcoming", label: "Upcoming", help: "Editor chosen; shoot not done yet" },
@@ -66,6 +74,7 @@ export const columnOf = (t: Task): Column => {
   return st;
 };
 
+/** 24 style tags and 30 seeded album designs (Ch 10.3: 30–40 designs). Preview = generated layout sketch unless one is uploaded. */
 const STYLES = ["Classic", "Minimal", "Collage", "Full-bleed", "Magazine", "Vintage", "Floral", "Royal", "Modern", "Story"];
 const FEELS = ["Traditional", "Candid", "Pre-wedding", "Family", "Festive", "Elegant"];
 export const seedAlbumTemplates = (): AlbumTemplate[] =>
@@ -73,12 +82,18 @@ export const seedAlbumTemplates = (): AlbumTemplate[] =>
 
 export const csvCell = (v: string | number | boolean) => { const s = String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
 
+// ---------- Ch 12.2 ----------
 const mmss = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
 const WORDS: [RegExp, string][] = [
   [/bright(en)?|பிரைட்|brighter|light(er)?/i, "brighten"], [/dark|இருட்டு|இருக்கு.*dark/i, "fix the dark area"], [/remove|delete|நீக்கு|பண்ணிடுங்க.*remove|எடு(த்து)?\b/i, "remove"],
   [/crop/i, "crop"], [/blur/i, "fix the blur"], [/(change|replace|மாற்று)/i, "replace"], [/shorter|cut|trim/i, "trim"], [/(smile|சிரி)/i, "use the smiling photo"],
 ];
 const ENGLISH_VERB = /^(brighten|remove|crop|fix|replace|trim|use|highlight|change|add|make|move|swap|delete|resize|zoom)\b/i;
+/**
+ * DEMO consolidation of the client's comments into numbered instructions, each linked to its sheet / time-stamp.
+ * Production: speech-to-text (Tamil/English/mixed) + an LLM call on the server turns the voice note into the same list.
+ * This offline version splits on commas / "and" / "அப்புறம்" and maps common words to English verbs; unknown wording is kept as the client wrote it.
+ */
 export const consolidate = (comments: ProofComment[], unitLabel: string, isVideo: boolean): { n: number; ref: string; text: string; commentId: string }[] => {
   const out: { n: number; ref: string; text: string; commentId: string }[] = [];
   for (const c of [...comments].filter((x) => !x.resolved).sort((a, b) => a.unit - b.unit || (a.timestamp ?? 0) - (b.timestamp ?? 0))) {

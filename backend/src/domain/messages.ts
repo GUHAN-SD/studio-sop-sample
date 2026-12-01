@@ -1,3 +1,5 @@
+// Ch 15 — default WhatsApp texts (Tamil + English). Each studio can edit them in Settings → Message templates.
+// Words in {braces} are filled by the system.
 import type { Business } from "./types.js";
 
 export interface MsgDef { key: string; title: string; to: string; vars: string[]; ta: string; en: string }
@@ -17,6 +19,7 @@ export const MESSAGE_DEFAULTS: MsgDef[] = [
     en: "Hi {client}, all the work for {project} is complete and approved. Thank you!\nBalance due: ₹{balance}. Once settled, we will send it for printing.\nDigital delivery: {digital_list}\nHard copy delivery: {hard_list}\nPay here: {pay_link} – {studio}" },
 ];
 
+/** Ch 8.1 / 15: T-1 call checklist (admin). */
 export const T1_CHECKLIST = ["Batteries charged", "Memory cards empty and formatted", "Gear tested (bodies, lenses, gimbal, mics, lights, drone)", "Travel and pickup confirmed", "Dress code", "Venue location shared", "Client contact shared"];
 
 export const fillMsg = (tpl: string, vars: Record<string, string | number | undefined>) => tpl.replace(/\{(\w+)\}/g, (_, k) => (vars[k] === undefined || vars[k] === "" ? `{${k}}` : String(vars[k])));
@@ -26,6 +29,7 @@ export const templateText = (biz: Pick<Business, "messageTemplates">, key: strin
   return biz.messageTemplates?.[key]?.[lang] ?? d[lang];
 };
 
+/** Rendered message in the receiver's language: ta, en, or both (Tamil first). */
 export const renderMsg = (biz: Pick<Business, "messageTemplates">, key: string, lang: "ta" | "en" | "both", vars: Record<string, string | number | undefined>) => {
   const ta = fillMsg(templateText(biz, key, "ta"), vars), en = fillMsg(templateText(biz, key, "en"), vars);
   return lang === "ta" ? ta : lang === "both" ? `${ta}\n\n${en}` : en;

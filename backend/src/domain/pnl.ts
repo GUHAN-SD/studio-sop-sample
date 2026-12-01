@@ -1,3 +1,4 @@
+// Ch 14 — project P&L (estimated vs actual), company P&L, marketing ROI.
 import { price } from "./pricing.js";
 import { daysBetween } from "../lib/dates.js";
 import type { Business, Expense, Lead, Member, PrintOrder, Project, Proposal, Task, MarketingSpend, Payment } from "./types.js";
@@ -18,6 +19,7 @@ const finish = (l: Omit<Lines, "direct" | "gross" | "margin" | "revenue">, reven
   return { ...l, revenue, direct, gross, margin: revenue > 0 ? (gross / revenue) * 100 : 0 };
 };
 
+/** Revenue = Quoted price − Discount + Approved add-ons (GST is shown separately and is not revenue). */
 export const revenueOf = (d: Pick<PnlData, "proposals">, p: Project) => {
   const prop = p.proposalId ? d.proposals.find((x) => x.id === p.proposalId) : undefined;
   let quoted = p.budget, discount = 0, gst = 0;
@@ -29,7 +31,7 @@ export const revenueOf = (d: Pick<PnlData, "proposals">, p: Project) => {
 
 const postCost = (d: Pick<PnlData, "tasks" | "members">, p: Project) => d.tasks.filter((t) => t.projectId === p.id).reduce((a, t) => {
   const m = d.members.find((x) => x.id === t.editorId);
-  if (!m?.external || !m.postAmount) return a;
+  if (!m?.external || !m.postAmount) return a; // in-house editors are paid by salary (overheads)
   const days = t.start && t.due ? Math.max(1, daysBetween(t.start, t.due) + 1) : 1;
   return a + m.postAmount * (m.postMode === "day" ? days : Math.max(1, t.unitsTotal));
 }, 0);
@@ -42,11 +44,13 @@ export const actualPnl = (d: PnlData, p: Project): Lines => {
   const orders = d.printOrders.filter((o) => o.projectId === p.id);
   const entered = orders.filter((o) => o.vendorCost !== undefined);
   sums.albumPrint += entered.reduce((a, o) => a + (o.vendorCost ?? 0), 0);
+  // estimate until the actual bill is entered
   const estimated = entered.length === 0 && sums.albumPrint === 0 && (p.estAlbumPrint ?? 0) > 0;
   if (estimated) sums.albumPrint = p.estAlbumPrint!;
   return finish({ quoted: r.quoted, discount: r.discount, addons: r.addons, gst: r.gst, crew, ...sums, albumPrintEstimated: estimated }, r.revenue);
 };
 
+/** Estimated = quotation snapshot: quoted crew cost and the album & print estimate; other lines are not estimated. */
 export const estimatePnl = (d: PnlData, p: Project): Lines => {
   const prop = p.proposalId ? d.proposals.find((x) => x.id === p.proposalId) : undefined;
   const r = revenueOf(d, { ...p, changes: [] });
@@ -54,14 +58,16 @@ export const estimatePnl = (d: PnlData, p: Project): Lines => {
   return finish({ quoted: r.quoted, discount: r.discount, addons: 0, gst: r.gst, crew, post: 0, albumPrint: p.estAlbumPrint ?? 0, albumPrintEstimated: true, frames: 0, travel: 0, equipment: 0, other: 0 }, r.revenue);
 };
 
+// ---------- Company P&L ----------
 export interface Period { label: string; from: string; to: string }
 const pad = (n: number) => String(n).padStart(2, "0");
-const lastDay = (y: number, m: number) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+const lastDay = (y: number, m: number) => new Date(Date.UTC(y, m, 0)).getUTCDate(); // m = 1..12
 export type PeriodKind = "month" | "quarter" | "half" | "year" | "custom";
 const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** year = start year; fy = Indian financial year (Apr–Mar) else calendar year. index = month 0–11 / quarter 0–3 / half 0–1 within that year. */
 export const periodOf = (kind: PeriodKind, fy: boolean, year: number, index: number, custom?: { from: string; to: string }): Period => {
   if (kind === "custom") return { label: `${custom?.from} → ${custom?.to}`, from: custom?.from ?? "", to: custom?.to ?? "" };
-  const startMonth = fy ? 4 : 1;
+  const startMonth = fy ? 4 : 1; // 1-based month the year starts
   const span = kind === "month" ? 1 : kind === "quarter" ? 3 : kind === "half" ? 6 : 12;
   const m0 = startMonth - 1 + (kind === "year" ? 0 : index * span);
   const y1 = year + Math.floor(m0 / 12), mm1 = (m0 % 12) + 1;
@@ -73,6 +79,7 @@ export const periodOf = (kind: PeriodKind, fy: boolean, year: number, index: num
 export const inRange = (date: string | undefined, per: Period) => !!date && date.slice(0, 10) >= per.from && date.slice(0, 10) <= per.to;
 const monthsIn = (per: Period) => { const out: string[] = []; let [y, m] = [Number(per.from.slice(0, 4)), Number(per.from.slice(5, 7))]; const end = per.to.slice(0, 7); while (`${y}-${pad(m)}` <= end && out.length < 60) { out.push(`${y}-${pad(m)}`); m++; if (m > 12) { m = 1; y++; } } return out; };
 
+/** A project belongs to the period of its last (non-cancelled) shoot day. */
 export const projectDay = (p: Project) => p.events.filter((e) => !e.cancelled && e.date).map((e) => e.date).sort().pop() ?? p.steps[0]?.date ?? "";
 
 export interface CompanyPnl {
@@ -102,7 +109,9 @@ export const companyPnl = (d: PnlData & { marketingSpend: MarketingSpend[] }, pe
   return { per, rows, revenue: rows.reduce((a, r) => a + r.a.revenue, 0), gross, direct: rows.reduce((a, r) => a + r.a.direct, 0), overheads, marketing, net: gross - overheads - marketing, byMonth, cash: { received, paid: paidExp + paidCrew } };
 };
 
+// ---------- Marketing (14.3) ----------
 export interface MktRow { key: string; source: string; campaign: string; spend: number; leads: number; cpl: number | null; bookings: number; cpb: number | null; revenue: number; ret: number | null }
+/** Spend per source & campaign (months in the period) combined with lead data. */
 export const marketingRows = (d: PnlData & { marketingSpend: MarketingSpend[]; leads: Lead[] }, per: Period): MktRow[] => {
   const map = new Map<string, MktRow>();
   const get = (source: string, campaign: string) => { const k = `${source}||${campaign}`; if (!map.has(k)) map.set(k, { key: k, source, campaign, spend: 0, leads: 0, cpl: null, bookings: 0, cpb: null, revenue: 0, ret: null }); return map.get(k)!; };

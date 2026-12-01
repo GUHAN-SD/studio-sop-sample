@@ -1,3 +1,4 @@
+// Chapter 14: project P&L (estimated vs actual), company P&L (profit + cash view), marketing spend & ROI. Costs are Owner / Admin only.
 import { z } from "zod";
 import type { Expense, Lead, MarketingSpend, Member, PrintOrder, Payment, Project, Proposal, Task } from "../domain/types.js";
 import { actualPnl, companyPnl, estimatePnl, marketingRows, periodOf, type Period, type PeriodKind, type PnlData } from "../domain/pnl.js";
@@ -8,6 +9,7 @@ import { uid } from "../lib/ids.js";
 import { today } from "../lib/clock.js";
 import { getProject, log, type Ctx } from "./ctx.js";
 
+/** Who may see costs, margins and P&L (Ch 2: Owner / Admin). */
 export const canSeeCosts = (c: Ctx) => c.user.role === "owner" || c.user.role === "admin";
 const needCosts = (c: Ctx) => { if (!canSeeCosts(c)) throw forbidden("Only the owner and admins can see costs and profit"); };
 
@@ -19,6 +21,7 @@ async function load(c: Ctx): Promise<PnlData & { marketingSpend: MarketingSpend[
   };
 }
 
+/** 14.1 Estimated (from the quotation) vs Actual (from the entries) for one project. */
 export async function projectPnl(c: Ctx, projectId: string) {
   needCosts(c);
   const p = await getProject(c, projectId);
@@ -40,6 +43,7 @@ export function periodFrom(raw: unknown): Period {
   return periodOf(q.kind as PeriodKind, q.fy, q.year, q.index);
 }
 
+/** 14.4 Net profit = Σ project gross − overheads − marketing, with breakdowns and the cash view. */
 export async function companyReport(c: Ctx, raw: unknown) {
   needCosts(c);
   const per = periodFrom(raw);
@@ -55,6 +59,7 @@ export async function companyReport(c: Ctx, raw: unknown) {
     bottom: sorted.slice(-5).reverse().map((x) => ({ projectId: x.p.id, number: x.p.number, client: x.p.clientName, gross: x.a.gross, margin: x.a.margin })),
   };
 }
+/** Excel-readable export of the company report (CSV). */
 export async function companyReportCsv(c: Ctx, raw: unknown) {
   const r = await companyReport(c, raw);
   const rows: (string | number)[][] = [["Company P&L", r.period.label], [], ["Revenue", r.revenue], ["Direct costs", r.direct], ["Gross profit", r.gross], ["Overheads", r.overheads], ["Marketing spend", r.marketing], ["Net profit", r.net], [], ["Cash received", r.cash.received], ["Cash paid", r.cash.paid], [],
@@ -62,6 +67,7 @@ export async function companyReportCsv(c: Ctx, raw: unknown) {
   return rows.map((x) => x.map(csvCell).join(",")).join("\n");
 }
 
+/** 14.3 Spend per source / campaign / month combined with lead data. */
 export async function marketingReport(c: Ctx, raw: unknown) {
   needCosts(c);
   return marketingRows(await load(c), periodFrom(raw));

@@ -6,6 +6,7 @@ import { ArrowLeft, BookOpen, Film } from "lucide-react";
 import { useStore } from "@/lib/store";
 import { Card } from "@/components/handover/editing-review";
 
+/** Main page of one editing task: every detail, upload history, corrections, and all client links (Link 1 · Round 1, Link 2 · Round 2 …). */
 function ReviewMainInner() {
   const { taskId } = useParams<{ taskId: string }>();
   const searchParams = useSearchParams();

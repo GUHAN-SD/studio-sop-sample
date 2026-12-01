@@ -5,7 +5,8 @@ import { h, param } from "../util.js";
 import { listPlans } from "../../db/repo.js";
 
 export const billing = Router();
-billing.get("/plans", h<never>(() => listPlans()));
+billing.get("/plans", h<never>(() => listPlans())); // public: the pricing page
+// billing works even when the plan has expired (that is how the studio renews), so no planGate here
 billing.get("/subscription", authn, h((req) => B.subscription(req.ctx)));
 billing.post("/switch-plan", authn, h((req) => B.switchPlan(req.ctx, req.body)));
 billing.post("/orders", authn, ownerOnly, h((req) => B.createOrder(req.ctx, req.body)));

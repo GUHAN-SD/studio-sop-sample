@@ -1,3 +1,5 @@
+// PRD §9.1 — single source of truth for proposal pricing.
+// The backend must import the same function (packages/core/pricing.ts) so UI and server always agree.
 import type { CrewLine, Proposal, ProposalEvent } from "./types.js";
 
 export interface Pricing {
@@ -11,7 +13,7 @@ export interface Pricing {
   grandTotal: number;
   advanceDue: number;
   totalCrew: number;
-  loss: number;
+  loss: number; // > 0 when client total is below crew cost
   manual: boolean;
 }
 

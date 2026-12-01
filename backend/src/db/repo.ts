@@ -1,3 +1,4 @@
+// Row <-> object helpers for the real tables (studios, users, sessions, plans, public tokens).
 import { COLLS, row, rows, run, table } from "./connection.js";
 import type { Brand, Business, Plan, Role, Studio, User } from "../domain/types.js";
 import { plans as defaultPlans } from "../domain/defaults.js";
@@ -6,6 +7,7 @@ import { nowIso, now } from "../lib/clock.js";
 import { randomToken, sha256 } from "../lib/crypto.js";
 import { config } from "../config.js";
 
+// ---------- studios ----------
 interface StudioRow { id: string; slug: string; brand: Brand; business: Business; plan_id: string | null; started: string; ends: string; suspended: number; storage_used_mb: number; storage_limit_mb: number; created_at: string; last_login: string | null; last_daily_run: string | null }
 const toStudio = (r: StudioRow): Studio => ({
   id: r.id, slug: r.slug, brand: r.brand, business: r.business, planId: r.plan_id, started: r.started, ends: r.ends,
@@ -23,6 +25,7 @@ export async function saveStudio(s: Studio) {
     s.slug, JSON.stringify(s.brand), JSON.stringify(s.business), s.planId, s.started, s.ends, s.suspended ? 1 : 0, s.storageUsedMb, s.storageLimitMb, s.lastLogin ?? null, s.lastDailyRun ?? null, s.id);
 }
 
+// ---------- plans (editable by the platform admin) ----------
 export async function listPlans(): Promise<Plan[]> {
   const rs = await rows<{ id: string; data: Plan }>("SELECT id, data FROM plans");
   if (!rs.length) { for (const p of defaultPlans) await run("INSERT INTO plans (id, data) VALUES (?, ?::jsonb) ON CONFLICT (id) DO NOTHING", p.id, JSON.stringify(p)); return defaultPlans.map((p) => ({ ...p })); }
@@ -32,11 +35,13 @@ export async function listPlans(): Promise<Plan[]> {
 export const getPlan = async (id: string) => (await listPlans()).find((p) => p.id === id);
 export const savePlan = async (p: Plan) => { await run("INSERT INTO plans (id, data) VALUES (?, ?::jsonb) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data", p.id, JSON.stringify(p)); return p; };
 
+/** Is the studio's plan one that sends WhatsApp reminders automatically? (used by the reminder worker) */
 export async function autoSendAllowed(studioId: string) {
   const s = await getStudio(studioId);
   return !!s && hasFeature(s, await listPlans(), "wa_auto");
 }
 
+// ---------- users ----------
 export interface UserRow { id: string; studio_id: string; member_id: string; email: string; password_hash: string | null; role: Role; active: number; invite_token_hash: string | null; invite_expires: string | null; reset_token_hash: string | null; reset_expires: string | null; failed_logins: number; locked_until: string | null; created_at: string; last_login: string | null; totp_secret?: string | null; totp_enabled?: number }
 export const toUser = (r: UserRow): User => ({ id: r.id, studioId: r.studio_id, memberId: r.member_id, email: r.email, role: r.role, active: !!r.active, createdAt: r.created_at, lastLogin: r.last_login ?? undefined });
 export const userRowByEmail = (email: string) => row<UserRow>("SELECT * FROM users WHERE email = ?", email.trim().toLowerCase());
@@ -49,6 +54,7 @@ export async function insertUser(u: { id: string; studioId: string; memberId: st
 }
 export const countOwners = async (studioId: string) => ((await row<{ n: number }>("SELECT COUNT(*) n FROM users WHERE studio_id = ? AND role = 'owner' AND active = 1", studioId))?.n ?? 0);
 
+// ---------- sessions (opaque random tokens; only the hash is stored, so a leaked database cannot be replayed) ----------
 export async function createSession(userId: string, studioId: string) {
   const token = randomToken(32);
   const exp = new Date(now().getTime() + config.sessionDays * 86400_000).toISOString();
@@ -65,6 +71,7 @@ export async function findSession(token: string) {
 export const revokeSession = (token: string) => run("UPDATE sessions SET revoked = 1 WHERE token_hash = ?", sha256(token));
 export const revokeUserSessions = (userId: string) => run("UPDATE sessions SET revoked = 1 WHERE user_id = ?", userId);
 
+// ---------- public tokens (client links) ----------
 export type TokenKind = "proposal" | "review" | "portal" | "inquiry" | "gallery";
 export const addPublicToken = (token: string, kind: TokenKind, studioId: string, refId: string) =>
   run("INSERT INTO public_tokens (token, kind, studio_id, ref_id) VALUES (?,?,?,?) ON CONFLICT (token) DO UPDATE SET kind = EXCLUDED.kind, studio_id = EXCLUDED.studio_id, ref_id = EXCLUDED.ref_id", token, kind, studioId, refId);

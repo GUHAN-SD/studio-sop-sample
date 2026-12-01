@@ -1,11 +1,14 @@
+// Message templates. The names and parameter order must match the templates approved in WhatsApp Manager
+// (category: Utility). The text here is used for previews and for the manual "Send on WhatsApp" fallback.
+
 export type TemplateKey = "assigned" | "days" | "tomorrow" | "today";
 
 export interface TemplateDef {
   key: TemplateKey;
   defaultName: string;
   label: string;
-  body: string;
-  params: string[];
+  body: string; // {{1}}..{{n}} placeholders, same as WhatsApp Manager
+  params: string[]; // what each placeholder holds, in order
 }
 
 export const TEMPLATES: Record<TemplateKey, TemplateDef> = {

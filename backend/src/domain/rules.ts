@@ -1,3 +1,4 @@
+// Pure business rules (no database). The same rules the frontend store applies, now enforced on the server.
 import type { Business, CalendarBlock, Deliverable, DeliverableKind, Expense, Member, Payment, Project, ProjectDeliverable, ProjectEvent, Task } from "./types.js";
 import { addDays } from "../lib/dates.js";
 import { rupee } from "../lib/dates.js";
@@ -5,6 +6,7 @@ import { today as istToday } from "../lib/clock.js";
 
 const toMin = (t?: string) => { if (!t) return null; const [h, m] = t.split(":").map(Number); return h * 60 + m; };
 
+/** Two shoots overlap if same date and their time ranges cross (no time = whole day). */
 export const shootsOverlap = (a: ProjectEvent, b: ProjectEvent) => {
   if (a.date !== b.date) return false;
   const as = toMin(a.callTime) ?? 0, ae = toMin(a.endTime) ?? 24 * 60, bs = toMin(b.callTime) ?? 0, be = toMin(b.endTime) ?? 24 * 60;
@@ -12,6 +14,7 @@ export const shootsOverlap = (a: ProjectEvent, b: ProjectEvent) => {
 };
 
 export type Tone = "green" | "amber" | "red" | "grey";
+/** Is this member free for this shoot? red = time clash, grey = leave, amber = another shoot same day, green = free. */
 export const availability = (s: { projects: Project[]; blocks: CalendarBlock[] }, memberId: string, projectId: string, ev: ProjectEvent): { tone: Tone; note: string } => {
   const block = s.blocks.find((b) => b.memberId === memberId && b.start <= ev.date && b.end >= ev.date);
   if (block) return { tone: "grey", note: `On leave / blocked: ${block.title}` };
@@ -38,6 +41,7 @@ export const projectMoney = (s: { payments: Payment[]; expenses: Expense[] }, p:
   return { budget, paid, expenses, payouts, cost, profit: budget - cost, remaining, progress: budget > 0 ? Math.min(1, paid / budget) : 0, status: (paid <= 0 ? "pending" : remaining <= 0 ? "paid" : "partial") as "pending" | "partial" | "paid" };
 };
 
+/** Why a project cannot move to Completed yet (empty = it can). */
 export const completionBlockers = (s: { payments: Payment[]; expenses: Expense[]; tasks: Task[] }, p: Project, today = istToday()) => {
   const out: string[] = [];
   const pending = p.events.filter((e) => !e.cancelled && e.date >= today);
@@ -45,15 +49,18 @@ export const completionBlockers = (s: { payments: Payment[]; expenses: Expense[]
   const open = s.tasks.filter((t) => t.projectId === p.id && t.status !== "done");
   if (open.length) out.push(`${open.length} editing task${open.length > 1 ? "s" : ""} not approved`);
   const undelivered = p.deliverables.filter((d) => d.status !== "delivered");
-  if (undelivered.length) out.push(`${undelivered.length} deliverable${undelivered.length > 1 ? "s" : ""} not delivered`);
+  if (undelivered.length) out.push(`${undelivered.length} deliverable${undelivered.length > 1 ? "s" : ""} not delivered`); // Ch 13.3
   const bal = projectMoney(s, p).remaining;
   if (bal > 0) out.push(`balance ${rupee(bal)} pending`);
   return out;
 };
 
+/** Ch 13.3: hard items (albums, frames, calendars, pen drive / hard disk) are handed over; the rest go as digital links. */
 export const isHardDeliverable = (d: Pick<ProjectDeliverable, "kind" | "name" | "mode">) => d.kind === "album" || d.kind === "frame" || /album|frame|calendar|pen ?drive|hard ?disk|ssd|print/i.test(`${d.name} ${d.mode ?? ""}`);
+/** Payment link for a milestone. Demo format — replace with the payment gateway's link when it is switched on (spec ch. 16, optional). */
 export const payLinkOf = (_b: Pick<Business, "upi">, p: Pick<Project, "number">, label: string) => `https://rzp.io/l/${p.number.toLowerCase()}-${label.toLowerCase().replace(/\W+/g, "")}`;
 
+/** When the balance should be asked for, based on the project's Final payment due choice. */
 export const finalDueDate = (s: { tasks: Task[] }, p: Project, today = istToday()): string | null => {
   const dates = p.events.filter((e) => !e.cancelled).map((e) => e.date).sort();
   if (!dates.length) return null;
@@ -72,6 +79,7 @@ export const paymentDue = (s: { payments: Payment[]; expenses: Expense[]; tasks:
 };
 
 export type DayStatus = "free" | "partial" | "booked" | "rework" | "blocked" | "tentative";
+/** Day status for the team availability grid. */
 export const memberDay = (s: { projects: Project[]; tasks: Task[]; blocks: CalendarBlock[] }, m: Member, date: string): { status: DayStatus; work: { label: string; projectId?: string }[] } => {
   const work: { label: string; projectId?: string }[] = [];
   let shoots = 0;

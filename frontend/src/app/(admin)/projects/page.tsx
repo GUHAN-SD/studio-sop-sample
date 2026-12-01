@@ -5,6 +5,7 @@ import {
   Search,
   Wallet,
   FolderKanban,
+  Check,
   CheckCircle2,
   Trash2,
   Users,
@@ -19,6 +20,8 @@ import {
   Copy,
   MessageCircle,
   Pencil,
+  ChevronDown,
+  SlidersHorizontal,
 } from "lucide-react";
 import {
   useStore,
@@ -180,12 +183,36 @@ function ProjectsPage() {
     }, 0);
   };
 
+  const [statusOpen, setStatusOpen] = React.useState(false);
+  const statusRef = React.useRef<HTMLDivElement>(null);
+  const [filterOpen, setFilterOpen] = React.useState(false);
+  const filterRef = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (!filterOpen && !statusOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (filterOpen && !filterRef.current?.contains(e.target as Node)) setFilterOpen(false);
+      if (statusOpen && !statusRef.current?.contains(e.target as Node)) setStatusOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setFilterOpen(false);
+        setStatusOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [filterOpen, statusOpen]);
+
   const smartChips: {
     id: Smart;
     label: string;
     count: number;
   }[] = [
-    { id: "all", label: "All", count: active.length },
+    { id: "all", label: "All Projects", count: active.length },
     {
       id: "team",
       label: "Team not assigned",
@@ -207,102 +234,262 @@ function ProjectsPage() {
       count: active.filter(shootThisWeek).length,
     },
   ];
+  const activeFilterChip = smartChips.find((c) => c.id === smart) ?? smartChips[0];
 
   return (
     <div className="pb-10 text-[#1C0D06]">
+      {/* 1. Flush Cloudboard Top Bar + Page Header */}
       <CloudboardProjectHeader
         title="Project Management"
-        subtitle={`${active.length} active · ${completedList.length} completed`}
         breadcrumbLabel="Projects"
         breadcrumbCount={list.length}
         icon={<FolderKanban size={15} />}
-        actions={
-          <button
-            type="button"
-            onClick={handleCreateNewProject}
-            className={CLOUDBOARD_BTN_PRIMARY}
-          >
-            <Plus size={15} />
-            <span>+ New Project</span>
-          </button>
-        }
       />
 
+      {/* Main Padded Cloudboard Canvas */}
       <div className="space-y-5 px-5 pt-5 sm:px-8">
         <ProjectManagementNav />
 
-        <div className="space-y-4 rounded-[24px] border border-[#E7D6C1] bg-white p-5 shadow-[0_14px_34px_-16px_rgba(28,13,6,0.08)]">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <CloudboardPillTabs<Tab>
-              value={tab}
-              onChange={go}
-              tabs={[
-                {
-                  value: "active",
-                  label: "Active",
-                  icon: <FolderKanban size={15} />,
-                  count: active.length,
-                },
-                {
-                  value: "completed",
-                  label: "Completed",
-                  icon: <CheckCircle2 size={15} />,
-                  count: completedList.length,
-                },
-              ]}
-            />
-
-            <div className="relative min-w-[250px] flex-1 sm:max-w-md">
-              <Search
-                size={16}
-                className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[#6E5340]"
-              />
-              <input
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-                placeholder="Search client or project number…"
-                className="h-[42px] w-full rounded-xl border border-[#E7D6C1] bg-[#FAF6F0] pl-10 pr-4 text-[13px] font-medium text-[#1C0D06] placeholder:text-[#6E5340] outline-none transition focus:border-[#C48A5A] focus:bg-white"
-              />
-            </div>
-          </div>
-
-          {tab === "active" && (
-            <div className="flex flex-wrap items-center gap-2 border-t border-[#E7D6C1] pt-3.5">
-              <span className="mr-1 text-[11px] font-extrabold uppercase tracking-[0.08em] text-[#6E5340]">
-                Filter:
-              </span>
-              {smartChips.map((ch) => {
-                const isActive = smart === ch.id;
-                return (
-                  <button
-                    key={ch.id}
-                    type="button"
-                    onClick={() => setSmart(ch.id)}
+        {/* 2. Slim Frosted Glass Dropdowns, Search & New Project Toolbar (exact Lead List reference design) */}
+        <div className="relative z-30 rounded-[20px] border border-white/80 bg-white/75 px-3 py-2.5 shadow-[0_6px_22px_-10px_rgba(15,23,42,0.08)] backdrop-blur-md">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Dropdown 1: Active / Completed Status */}
+              <div ref={statusRef} className="relative">
+                <button
+                  type="button"
+                  aria-haspopup="listbox"
+                  aria-expanded={statusOpen}
+                  onClick={() => {
+                    setStatusOpen((o) => !o);
+                    setFilterOpen(false);
+                  }}
+                  className={cn(
+                    "inline-flex h-9 items-center gap-2 rounded-full px-3.5 text-[12.5px] font-semibold transition",
+                    statusOpen
+                      ? "omni-btn-dark text-white"
+                      : "border border-slate-200/80 bg-white/95 text-slate-800 shadow-[0_1px_3px_rgba(15,23,42,0.05)] hover:border-slate-300"
+                  )}
+                >
+                  {tab === "active" ? (
+                    <FolderKanban size={14} className={cn("shrink-0", statusOpen ? "text-white/80" : "text-slate-500")} />
+                  ) : (
+                    <CheckCircle2 size={14} className={cn("shrink-0", statusOpen ? "text-white/80" : "text-slate-500")} />
+                  )}
+                  <span>{tab === "active" ? "Active" : "Completed"}</span>
+                  <span
                     className={cn(
-                      "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-[12.5px] font-semibold transition-all",
-                      isActive
-                        ? ch.id === "all"
-                          ? "border-transparent bg-gradient-to-r from-[#1C0D06] to-[#1C0D06] text-white shadow-[0_6px_16px_-4px_rgba(28,13,6,0.45)]"
-                          : "border-transparent bg-gradient-to-r from-[#C48A5A] to-[#6B4A3A] text-white shadow-[0_6px_16px_-4px_rgba(196,138,90,0.45)]"
-                        : "border-[#E7D6C1] bg-[#FAF6F0] text-[#4A3326] hover:border-[#C48A5A] hover:text-[#1C0D06]"
+                      "inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 font-mono text-[11px] font-bold tabular",
+                      statusOpen
+                        ? "bg-white/20 text-white"
+                        : "bg-slate-100 text-slate-800"
                     )}
                   >
-                    <span>{ch.label}</span>
+                    {tab === "active" ? active.length : completedList.length}
+                  </span>
+                  <ChevronDown
+                    size={13}
+                    className={cn(
+                      "transition-transform duration-150",
+                      statusOpen ? "rotate-180 text-white/85" : "text-slate-400"
+                    )}
+                  />
+                </button>
+
+                {statusOpen && (
+                  <div
+                    role="listbox"
+                    aria-label="Project status"
+                    style={{ backgroundColor: "#FFFFFF" }}
+                    className="absolute left-0 top-[calc(100%+8px)] z-50 w-[210px] max-w-[calc(100vw-3rem)] overflow-hidden rounded-2xl border border-slate-200/80 p-2 shadow-[0_14px_36px_-8px_rgba(15,23,42,0.16)]"
+                  >
+                    <div className="space-y-1">
+                      {(
+                        [
+                          { id: "active" as Tab, label: "Active", count: active.length },
+                          { id: "completed" as Tab, label: "Completed", count: completedList.length },
+                        ]
+                      ).map((opt) => {
+                        const isActive = tab === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            role="option"
+                            aria-selected={isActive}
+                            onClick={() => {
+                              go(opt.id);
+                              setStatusOpen(false);
+                            }}
+                            style={
+                              isActive
+                                ? {
+                                    backgroundColor: "var(--omni-accent-soft, #F3EBFE)",
+                                    color: "var(--omni-accent-strong, #7C3AED)",
+                                  }
+                                : { backgroundColor: "transparent", color: "#111827" }
+                            }
+                            className={cn(
+                              "flex w-full items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] transition-all",
+                              isActive ? "font-semibold" : "font-medium hover:bg-slate-50"
+                            )}
+                          >
+                            <span className="flex items-center gap-2.5 truncate">
+                              <span
+                                aria-hidden
+                                style={
+                                  isActive
+                                    ? {
+                                        backgroundColor: "var(--omni-accent-strong, #7C3AED)",
+                                        borderColor: "var(--omni-accent-strong, #7C3AED)",
+                                        color: "#FFFFFF",
+                                      }
+                                    : { backgroundColor: "#FFFFFF", borderColor: "#94A3B8" }
+                                }
+                                className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] border-[1.5px]"
+                              >
+                                {isActive && <Check size={11} strokeWidth={3} />}
+                              </span>
+                              <span className="truncate">{opt.label}</span>
+                            </span>
+                            <span className="inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full bg-slate-100 px-1.5 font-mono text-[11px] font-bold text-slate-800 tabular">
+                              {opt.count}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Dropdown 2: Smart Project Filter */}
+              {tab === "active" && (
+                <div ref={filterRef} className="relative">
+                  <button
+                    type="button"
+                    aria-haspopup="listbox"
+                    aria-expanded={filterOpen}
+                    onClick={() => {
+                      setFilterOpen((o) => !o);
+                      setStatusOpen(false);
+                    }}
+                    className={cn(
+                      "inline-flex h-9 items-center gap-2 rounded-full px-3.5 text-[12.5px] font-semibold transition",
+                      filterOpen
+                        ? "omni-btn-dark text-white"
+                        : "border border-slate-200/80 bg-white/95 text-slate-800 shadow-[0_1px_3px_rgba(15,23,42,0.05)] hover:border-slate-300"
+                    )}
+                  >
+                    <SlidersHorizontal size={13} className={cn("shrink-0", filterOpen ? "text-white/80" : "text-slate-500")} />
+                    <span>{activeFilterChip.label}</span>
                     <span
                       className={cn(
-                        "rounded-full px-2 py-0.5 font-mono text-[10.5px] font-bold tabular",
-                        isActive
+                        "inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 font-mono text-[11px] font-bold tabular",
+                        filterOpen
                           ? "bg-white/20 text-white"
-                          : "bg-white text-[#4A3326]"
+                          : "bg-slate-100 text-slate-800"
                       )}
                     >
-                      {ch.count}
+                      {activeFilterChip.count}
                     </span>
+                    <ChevronDown
+                      size={13}
+                      className={cn(
+                        "transition-transform duration-150",
+                        filterOpen ? "rotate-180 text-white/85" : "text-slate-400"
+                      )}
+                    />
                   </button>
-                );
-              })}
+
+                  {filterOpen && (
+                    <div
+                      role="listbox"
+                      aria-label="Filter projects"
+                      style={{ backgroundColor: "#FFFFFF" }}
+                      className="absolute left-0 top-[calc(100%+8px)] z-50 w-[230px] max-w-[calc(100vw-3rem)] overflow-hidden rounded-2xl border border-slate-200/80 p-2 shadow-[0_14px_36px_-8px_rgba(15,23,42,0.16)]"
+                    >
+                      <div className="space-y-1">
+                        {smartChips.map((ch) => {
+                          const isActive = smart === ch.id;
+                          return (
+                            <button
+                              key={ch.id}
+                              type="button"
+                              role="option"
+                              aria-selected={isActive}
+                              onClick={() => {
+                                setSmart(ch.id);
+                                setFilterOpen(false);
+                              }}
+                              style={
+                                isActive
+                                  ? {
+                                      backgroundColor: "var(--omni-accent-soft, #F3EBFE)",
+                                      color: "var(--omni-accent-strong, #7C3AED)",
+                                    }
+                                  : { backgroundColor: "transparent", color: "#111827" }
+                              }
+                              className={cn(
+                                "flex w-full items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] transition-all",
+                                isActive ? "font-semibold" : "font-medium hover:bg-slate-50"
+                              )}
+                            >
+                              <span className="flex items-center gap-2.5 truncate">
+                                <span
+                                  aria-hidden
+                                  style={
+                                    isActive
+                                      ? {
+                                          backgroundColor: "var(--omni-accent-strong, #7C3AED)",
+                                          borderColor: "var(--omni-accent-strong, #7C3AED)",
+                                          color: "#FFFFFF",
+                                        }
+                                      : { backgroundColor: "#FFFFFF", borderColor: "#94A3B8" }
+                                  }
+                                  className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] border-[1.5px]"
+                                >
+                                  {isActive && <Check size={11} strokeWidth={3} />}
+                                </span>
+                                <span className="truncate">{ch.label}</span>
+                              </span>
+                              <span className="inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full bg-slate-100 px-1.5 font-mono text-[11px] font-bold text-slate-800 tabular">
+                                {ch.count}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
-          )}
+
+            <div className="flex flex-1 flex-wrap items-center justify-end gap-2 sm:flex-initial">
+              <div className="relative min-w-[210px] flex-1 sm:w-[250px] sm:flex-initial">
+                <Search
+                  size={14}
+                  className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+                />
+                <input
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  placeholder="Search projects…"
+                  className="h-9 w-full rounded-full border border-slate-200/80 bg-white pl-9 pr-3.5 text-[12.5px] font-medium text-slate-800 placeholder:text-slate-400 shadow-[0_1px_3px_rgba(15,23,42,0.05)] outline-none transition focus:border-slate-400"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={handleCreateNewProject}
+                className={cn(CLOUDBOARD_BTN_PRIMARY, "h-9 shrink-0 whitespace-nowrap px-4 text-[12.5px]")}
+              >
+                <Plus size={14} />
+                <span>New Project</span>
+              </button>
+            </div>
+          </div>
 
           {tab === "completed" && (
             <div className="flex items-start gap-2.5 rounded-2xl border border-[#E7D6C1] bg-[#FAF6F0] px-4 py-3 text-xs text-[#1C0D06]">
@@ -322,6 +509,7 @@ function ProjectsPage() {
           )}
         </div>
 
+        {/* 3. Crisp White Cloudboard Projects Table */}
         <div className="overflow-visible rounded-[24px] border border-[#E7D6C1] bg-white shadow-[0_16px_38px_-16px_rgba(28,13,6,0.08)]">
           {list.length === 0 ? (
             <EmptyState
@@ -421,6 +609,7 @@ function ProjectsPage() {
                           router.push(`/projects/${p.id}?tab=event_details`)
                         }
                       >
+                        {/* 1. Client */}
                         <td className="px-5 py-3.5">
                           <div className="flex items-center gap-3">
                             <CloudboardClientTile
@@ -440,6 +629,7 @@ function ProjectsPage() {
                           </div>
                         </td>
 
+                        {/* 2. Shoot date */}
                         <td
                           className="px-4 py-3.5"
                           onClick={(e) => {
@@ -468,6 +658,7 @@ function ProjectsPage() {
                           )}
                         </td>
 
+                        {/* 3. Requirements */}
                         <td
                           className="px-4 py-3.5"
                           onClick={(e) => {
@@ -484,6 +675,7 @@ function ProjectsPage() {
                           </div>
                         </td>
 
+                        {/* 4. Allocate Team */}
                         <td
                           className="px-4 py-3.5"
                           onClick={(e) => {
@@ -517,6 +709,7 @@ function ProjectsPage() {
                           </div>
                         </td>
 
+                        {/* 5. Deliverables */}
                         <td
                           className="px-4 py-3.5"
                           onClick={(e) => {
@@ -559,6 +752,7 @@ function ProjectsPage() {
                           </div>
                         </td>
 
+                        {/* 6. Payment */}
                         <td
                           className="px-4 py-3.5"
                           onClick={(e) => {
@@ -592,11 +786,13 @@ function ProjectsPage() {
                           </div>
                         </td>
 
+                        {/* 7. Quotation */}
                         <td
                           className="px-5 py-3.5 text-right"
                           onClick={(e) => e.stopPropagation()}
                         >
                           <div className="relative inline-flex items-center justify-end gap-1.5">
+                            {/* Edit Icon Button */}
                             <button
                               type="button"
                               title="Edit Booking / Quotation"
@@ -614,6 +810,7 @@ function ProjectsPage() {
                               <Pencil size={14} />
                             </button>
 
+                            {/* Three Dots Button */}
                             <button
                               type="button"
                               title="More Quotation Options"
@@ -632,6 +829,7 @@ function ProjectsPage() {
                               <MoreVertical size={15} />
                             </button>
 
+                            {/* Three Dots Dropdown Menu */}
                             {openMenuId === p.id && (
                               <>
                                 <div

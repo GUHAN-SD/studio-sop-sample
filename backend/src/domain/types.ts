@@ -1,6 +1,10 @@
-export type ID = string;
-export type ISODate = string;
+// Domain types — identical names to the frontend (studio-crm/src/lib/types.ts) so the API can be wired without mapping.
+// Money is whole rupees (integers), exactly as the frontend uses it. Synced with the frontend after Chapters 1–18 of the Studio SOP spec.
 
+export type ID = string;
+export type ISODate = string; // yyyy-mm-dd
+
+/** v3: the owner calls from their own phone and only picks one of these after the call. */
 export type LeadStatus = "new" | "not_attended" | "contacted" | "lost" | "proposal";
 export type BudgetRange = "under_50k" | "50k_1l" | "1l_2l" | "2l_plus" | "flexible";
 
@@ -17,7 +21,7 @@ export interface Lead {
   occasion: string;
   budget: BudgetRange;
   source: string;
-  campaign?: string;
+  campaign?: string; // e.g. "Campaign 1", "Campaign 2", "Campaign 3"
   notes?: string;
   events: LeadEvent[];
   status: LeadStatus;
@@ -27,17 +31,17 @@ export interface Lead {
   lostReason?: string;
   address?: string;
   lostAt?: string;
-  prevStatus?: LeadStatus;
-  enquiries?: { id: ID; at: string; source: string; campaign?: string; occasion?: string; notes?: string }[];
+  prevStatus?: LeadStatus; // restored to this from the Lost list
+  enquiries?: { id: ID; at: string; source: string; campaign?: string; occasion?: string; notes?: string }[]; // repeat enquiries on the same phone (e.g. from a new campaign)
   alternatePhone?: string;
   city?: string;
   callLog?: CallLog[];
-  reengageOn?: ISODate;
+  reengageOn?: ISODate;     // optional "re-engage on" date for a rejected lead
   referredByType?: "client" | "team" | "partner" | "other";
-  referredByLeadId?: ID;
-  sheetTab?: string;
-  referredBy?: string;
-  funnel?: LeadFunnel;
+  referredByLeadId?: ID;    // when referred by an existing client: link to their lead record
+  sheetTab?: string;       // Google Sheet tab the lead was fetched from (Sheet1, Sheet2…)
+  referredBy?: string;     // when source is "Referral": the team member who referred, or "Others"
+  funnel?: LeadFunnel;     // Funnel module (Leads → Awareness → Interested → Booking); absent = still in Funnel "Leads"
   customFields?: Record<string, string>;
   whatsappNumber?: string;
   campaignStartDate?: string;
@@ -51,7 +55,7 @@ export interface FunnelQuotation {
   status: "sent" | "not_sent";
   amount?: number;
   fileName?: string;
-  fileUrl?: string;
+  fileUrl?: string;      // uploaded quotation (stored as a data URL in the demo store)
   requestedAt?: string;
   sentAt?: string;
   validUntil?: ISODate;
@@ -86,7 +90,7 @@ export interface Deliverable {
   id: ID;
   category: "Print" | "Video" | "Digital";
   type: "toggle" | "counter";
-  text: string;
+  text: string; // counter text uses {key} placeholders
   fields?: DeliverableField[];
 }
 
@@ -97,14 +101,16 @@ export interface CrewLine { id: ID; roleId: ID; qty: number; rateType: RateType;
 export interface ProposalEvent { id: ID; name: string; date?: ISODate; startTime?: string; endTime?: string; venue?: string; crew: CrewLine[] }
 export interface ProposalDeliverable { deliverableId: ID; enabled: boolean; values: Record<string, string> }
 
+/** draft → sent → viewed (client opened the link) → accepted / declined (client answered) → booked (project created) · expired. */
 export type ProposalStatus = "draft" | "sent" | "viewed" | "accepted" | "declined" | "booked" | "expired";
 
+/** Advance lives on the proposal (amount depends on its price) and is copied to the project on booking. */
 export interface Advance {
   amount: number;
   status: "paid" | "pending";
-  expectedDate?: ISODate;
+  expectedDate?: ISODate; // when pending: date the client promised
   paidDate?: ISODate;
-  mode?: string;
+  mode?: string; // UPI, Cash, Bank transfer, Online link
   reference?: string;
 }
 
@@ -135,20 +141,22 @@ export interface Proposal {
   changeRequest?: string;
   version: number;
   projectId?: ID;
-  validUntil?: ISODate;
+  validUntil?: ISODate; // last date the quoted price is good for
   declinedAt?: string;
-  viewedAt?: string;
+  viewedAt?: string;    // first time the client opened the link (admin is notified, Ch 15)
   discountReason?: string;
-  priceFrozenAt?: string;
+  priceFrozenAt?: string; // set when sent: selling + cost price of every line are frozen (Ch 4.2)
   advance: Advance;
   bookedAt?: string;
-  lostAt?: string;
+  lostAt?: string; // client said no after the proposal — shown in Sales › Lost
   lostReason?: string;
 }
 
 export type MemberType = "owner" | "admin" | "staff" | "production";
+/** Spec Ch 2: every person who logs in has exactly ONE access role (skills are separate and can be many). */
 export type AccessRole = "owner" | "admin" | "lead_manager" | "crew" | "post" | "freelancer";
 export type Department = "production" | "post" | "sales" | "admin";
+/** One dated version of a member's rate card; the rate valid on the shoot date is used (Ch 6.2). */
 export interface RateEntry { effective: ISODate; half?: number; full?: number; pkg2?: number; salary?: number; postAmount?: number; postMode?: "unit" | "day" }
 export interface Member {
   id: ID;
@@ -162,33 +170,34 @@ export interface Member {
   status: "active" | "invited" | "inactive" | "on_leave";
   address?: string;
   aadhaarLast4?: string;
-  aadhaarCopy?: string;
+  aadhaarCopy?: string;      // masked copy (data URL) — Owner/Admin only
   departments?: Department[];
-  bankUpi?: string;
+  bankUpi?: string;          // Owner/Admin only
   leaveFrom?: ISODate;
   leaveTo?: ISODate;
-  salary?: number;
-  payoutPackage2?: number;
-  postAmount?: number;
+  salary?: number;           // in-house monthly salary
+  payoutPackage2?: number;   // freelancer 2-day package
+  postAmount?: number;       // freelancer post-production rate
   postMode?: "unit" | "day";
   rateHistory?: RateEntry[];
   crewRoleIds: ID[];
-  capacity: number;
+  capacity: number; // units per day for editors, 1 shoot per day for crew
   payoutSingle?: number;
   payoutFull?: number;
   external?: boolean;
-  lang?: "ta" | "en" | "both";
-  accessRole?: AccessRole;
+  lang?: "ta" | "en" | "both"; // language of WhatsApp reminders for this member
+  accessRole?: AccessRole; // absent on old data → worked out from type / skills (see accessRoleOf)
 }
 
 export type SlotStatus = "empty" | "tentative" | "accepted" | "declined";
 export type CrewShootStage = "confirmed" | "ready" | "on_shoot" | "shoot_done";
+/** Ch 8: what happened to this person's reminders for this shoot. */
 export interface SlotReminder {
-  sentAt?: string;
-  followUpAt?: string;
-  confirmedAt?: string;
-  readyAt?: string;
-  calledAt?: string;
+  sentAt?: string;       // first reminder (T-5) sent
+  followUpAt?: string;   // polite follow-up sent
+  confirmedAt?: string;  // replied OK
+  readyAt?: string;      // replied Ready (T-2)
+  calledAt?: string;     // admin T-1 call done
   checklist?: Record<string, boolean>;
 }
 export interface CrewSlot { id: ID; roleId: ID; memberId?: ID; status: SlotStatus; payout: number; advance: number; paid?: boolean; rem?: SlotReminder; crewStage?: CrewShootStage }
@@ -207,11 +216,13 @@ export interface ProjectEvent {
   cancelled?: boolean;
   mapUrl?: string;
   dayType?: "half" | "full";
-  sde?: boolean;
+  sde?: boolean; // same-day delivery: needs a spot editor + live editor and an SDE video due the same day
 }
 
 export type ProjectStage = "booked" | "in_progress" | "post" | "ready_for_print" | "delivered" | "closed" | "cancelled";
+/** Which list the project shows in. */
 export type ProjectState = "active" | "completed" | "archived";
+/** When the balance is asked for. */
 export type FinalDue = "shoot_day" | "after_shoot" | "after_editing";
 
 export interface ScheduleRow { id: ID; label: string; amount: number; due: ISODate; status: "due" | "paid" | "overdue"; pct?: number; unlocks?: string; notifiedOn?: ISODate }
@@ -231,7 +242,7 @@ export interface Project {
   clientPhone: string;
   clientEmail?: string;
   stage: ProjectStage;
-  budget: number;
+  budget: number; // accepted grand total
   events: ProjectEvent[];
   schedule: ScheduleRow[];
   steps: Step[];
@@ -248,10 +259,10 @@ export interface Project {
   advance?: Advance;
   completedAt?: string;
   physical: { id: ID; item: string; status: "pending" | "ready" | "handed" | "couriered" }[];
-  deadlinePlan?: DeadlineItem[];
-  plLocked?: boolean;
-  finalPay?: { sentAt?: string; confirmedAt?: string };
-  estAlbumPrint?: number;
+  deadlinePlan?: DeadlineItem[]; // Ch 10.2 per-project override of the studio plan
+  plLocked?: boolean;            // Ch 13.3: P&L locked when Completed; only the owner can reopen
+  finalPay?: { sentAt?: string; confirmedAt?: string }; // Ch 13.1 printing gate
+  estAlbumPrint?: number;        // Ch 14.1 estimated album & print cost (quotation snapshot)
 }
 
 export type HandoverStatus = "pending" | "received" | "verified" | "approved" | "rejected";
@@ -278,11 +289,11 @@ export interface HandoverFileItem {
 }
 
 export interface HandoverUploadSession {
-  sessionNumber: number;
-  label: string;
+  sessionNumber: number; // 1, 2, 3...
+  label: string;         // "Upload Session 01 – First Upload", "Upload Session 02 – Second Upload", "Upload Session 03 – Additional Upload"
   uploadedAt: string;
   uploadedBy: string;
-  reason?: string;
+  reason?: string;       // e.g. "First Upload", "Missing Photos", "Additional Photos", "Re-edited Photos", "Video Corrections", "Remaining Files"
   photoCount: number;
   videoCount: number;
   totalBytes: number;
@@ -358,27 +369,33 @@ export interface Handover {
   memberId: ID;
   mode: "drive" | "hard_disk" | "pen_drive" | "card" | "direct";
   link?: string;
+  /** mode "direct" only: R2/Drive storage keys of files the crew uploaded straight from this app — photos AND video, both go through here now. */
   fileKeys?: string[];
+  /** mode "direct" only: same uploads as fileKeys, with filename + photo/video known per file, kept for the handover record. */
   files?: HandoverFileItem[];
   photos?: number;
   videos?: number;
   sizeGb?: number;
-  tag?: "candid_photo" | "trad_photo" | "candid_video" | "trad_video" | "drone" | "other";
-  declaredFiles?: number;
-  declaredGb?: number;
-  screenshot?: string;
+  tag?: "candid_photo" | "trad_photo" | "candid_video" | "trad_video" | "drone" | "other"; // decides which post-production task the files feed
+  declaredFiles?: number;   // crew-entered file count
+  declaredGb?: number;      // crew-entered total size
+  screenshot?: string;      // folder Properties / Get Info screenshot (data URL)
   screenshotName?: string;
-  folderPath?: string;
+  folderPath?: string;      // auto-created Drive folder path
+  /** mode "direct": the member's event folder in Google Drive (admin only) + a readable path. */
   driveFolderUrl?: string;
+  /** false while the crew member is still uploading (progress is saved every few files so a closed tab can resume). */
   uploadComplete?: boolean;
+  /** F5 proof: screenshot of the source folder's properties, saved in the member's Drive folder; plus the numbers read from it. */
   proofKey?: string; proofName?: string; proofFiles?: number; proofGb?: number;
-  receivedAt?: string;
-  storedAt?: string;
+  receivedAt?: string;      // exact time admin clicked Received (physical) or system counted the upload
+  storedAt?: string;        // disk / folder a physical copy was copied to
   status: HandoverStatus;
   submittedAt?: string;
   reason?: string;
-  mismatch?: boolean;
+  mismatch?: boolean;       // Ch 9.2 (server): Drive count / size differs from what the crew declared
 
+  // ---- SOP Crew Upload & Admin File Management Fields ----
   photoAttemptsUsed?: number;
   photoMaxAttempts?: number;
   photoStatus?: CategoryReviewStatus;
@@ -399,6 +416,7 @@ export interface Handover {
   proofStatus?: CategoryReviewStatus;
   proofRejectedReason?: string;
 
+  /** Set when Admin used "Reset upload" for this member + event. */
   resetAt?: string;
   resetBy?: string;
   locked?: boolean;
@@ -414,6 +432,7 @@ export interface Handover {
   uploadSessions?: HandoverUploadSession[];
 }
 
+/** v3 editor flow: allocated before the shoot (upcoming) → footage reaches editor next day (to_edit) → editing → ready → (changes ↺) → done. */
 export type TaskStatus = "upcoming" | "to_edit" | "editing" | "ready" | "changes" | "done";
 export interface Task {
   id: ID;
@@ -427,35 +446,44 @@ export interface Task {
   due?: ISODate;
   unitsTotal: number;
   unitLabel: string;
-  unitsDone: number[];
+  unitsDone: number[]; // 1-based unit numbers
   approvedUnits: number[];
   outputLink?: string;
   sourceLink?: string;
   version: number;
-  eventId?: ID;
+  eventId?: ID; // the shoot this deliverable comes from
   footageLinks?: string[];
   reviewToken?: string;
   sentToClientAt?: string;
   clientComment?: string;
   footageAlerted?: boolean;
   dueRemindedOn?: ISODate;
-  reviewLog?: { at: string; kind: "sent" | "changes" | "approved"; note?: string }[];
-  albumTemplateId?: ID;
+  reviewLog?: { at: string; kind: "sent" | "changes" | "approved"; note?: string }[]; // every round with the client
+  // Ch 10–12
+  albumTemplateId?: ID;            // design chosen for the album (Ch 10.3)
   templateBy?: "client" | "admin";
-  internalNote?: string;
-  closedAt?: string;
-  approvedAt?: string;
-  approvedVersion?: number;
-  versions?: TaskVersion[];
-  extraRound?: boolean;
+  internalNote?: string;           // admin sent it back from internal review
+  closedAt?: string;               // Approved → Done on the editing board
+  approvedAt?: string;             // when the client approved
+  approvedVersion?: number;        // which version they approved
+  versions?: TaskVersion[];        // every version sent to the client is kept (Ch 12.1)
+  extraRound?: boolean;            // client went past the free correction rounds
+  /** F10: admin override — lets the client have ONE more correction round after the free ones are used (consumed when that round starts). */
   extraRoundAllowed?: { reason: string; at: string };
+  /** F10: real uploaded album-page images (R2 keys, one per unit/page, index 0 = unit 1). Falls back to the placeholder when absent. */
   unitKeys?: (string | undefined)[];
+  /** F11: real uploaded review video (R2 key). outputLink stays as the fallback/external-link field when this is absent. */
   videoKey?: string;
+  /** Extra edited videos (part 2, 3 …) when a deliverable has several reels/videos. */
   videoKeys?: string[];
-  uploadedAt?: string;
+  uploadedAt?: string;   // when the editor last uploaded the edited file
+  /** Every client review submission (outcome + round + version); the corrections themselves are proofComments with the same reviewId. */
   reviews?: { id: string; round: number; version: number; outcome: "no_correction" | "correction_required"; at: string; corrections: number; token?: string }[];
+  /** Every secure client link created for this deliverable — one per review round; only the newest one is active. */
   reviewLinks?: { token: string; round: number; at: string; version: number }[];
+  /** Editor's finished album as a single PDF (Drive file id). */
   pdfKey?: string;
+  /** Admin-controlled media folder access: which folders the assigned editor may download through the CRM (checked at Confirm to assign). */
   mediaAccess?: { photosOriginal?: boolean; clientSelected?: boolean; videosOriginal?: boolean; by?: string; at?: string };
 }
 export interface TaskVersion { v: number; at: string; link?: string; note?: string; unitKeys?: (string | undefined)[]; videoKey?: string; videoKeys?: string[]; pdfKey?: string }
@@ -464,17 +492,17 @@ export interface ProofComment {
   id: ID;
   taskId: ID;
   unit: number;
-  x?: number;
+  x?: number; // percent
   y?: number;
-  timestamp?: number;
+  timestamp?: number; // seconds, for video
   text?: string;
   voiceSeconds?: number;
-  audio?: string;
-  transcript?: string;
-  version?: number;
-  frame?: number;
-  videoNo?: number;
-  reviewId?: string;
+  audio?: string;       // recorded voice note (data URL in this demo; object storage in production)
+  transcript?: string;  // typed / dictated text of the voice note
+  version?: number;     // which version of the deliverable this comment is about
+  frame?: number;       // video review: frame number (extra reference — the timestamp is the navigation key)
+  videoNo?: number;     // video review: which video of the deliverable (1-based; 0 = whole deliverable)
+  reviewId?: string;    // the client review submission this correction belongs to
   status?: "pending" | "in_progress" | "completed";
   resolved: boolean;
   createdAt: string;
@@ -483,7 +511,7 @@ export interface ProofComment {
 export type ExpenseStatus = "submitted" | "approved" | "settled";
 export interface Expense {
   id: ID;
-  projectId: ID | null;
+  projectId: ID | null; // null = studio overhead
   eventId?: ID;
   category: string;
   amount: number;
@@ -492,11 +520,12 @@ export interface Expense {
   status: ExpenseStatus;
   date: ISODate;
   recurring?: boolean;
-  recurringOf?: ID;
-  receipt?: string;
+  recurringOf?: ID; // auto-created monthly copy of a recurring overhead (Ch 14.2)
+  receipt?: string;     // Ch 17 Expense.receipt (data URL in this demo)
   receiptName?: string;
 }
 
+/** Ch 18: money is never hard-deleted; a removed payment is kept here with who/when/why. */
 export interface VoidedPayment extends Payment { voidedAt: string; voidedBy: string; voidReason: string }
 
 export type PaymentType = "advance" | "partial" | "final" | "refund";
@@ -512,6 +541,7 @@ export interface MessageLog { id: ID; projectId?: ID; to: string; toName: string
 export interface InquiryPage { id: ID; title: string; slug: string; eventType: string; published: boolean; views: number; leads: number; headline: string; intro: string; thankYou: string }
 export interface Template { id: ID; kind: "proposal" | "whatsapp" | "email"; name: string; body: string }
 
+/** Mirror of the backend reminder rules (source of truth: /api/reminders/rules). offset 0 = shoot day. */
 export interface ReminderRule { offset: number; enabled: boolean; time: string }
 
 export interface Brand {
@@ -531,7 +561,7 @@ export interface Brand {
 }
 
 export interface Business {
-  auspiciousDays?: { date: string; note?: string }[];
+  auspiciousDays?: { date: string; note?: string }[]; // muhurtham days marked by the studio on the shoot calendar
   phone: string;
   email: string;
   address: string;
@@ -548,22 +578,25 @@ export interface Business {
   facebook?: string;
   twitter?: string;
   website?: string;
-  followUpHours?: number;
-  alertHours?: number;
-  allocateSalary?: boolean;
-  milestones?: Milestone[];
-  autoComplete?: boolean;
-  footageHandoffTime?: string;
-  deadlinePlan?: DeadlineItem[];
-  freeRounds?: number;
-  avgPhotosPerSheet?: number;
-  messageTemplates?: Record<string, { ta?: string; en?: string }>;
+  followUpHours?: number;  // T-5 follow-up delay (default 6)
+  alertHours?: number;     // admin alert if still no OK after this many hours (default 24)
+  allocateSalary?: boolean; // spread in-house salary over shoot days for project P&L (default on)
+  milestones?: Milestone[]; // studio default payment schedule (Ch 4.3)
+  autoComplete?: boolean; // move finished projects to Completed automatically
+  footageHandoffTime?: string; // HH:MM, day after the shoot
+  deadlinePlan?: DeadlineItem[];   // Ch 10.2 default post-production plan (studio level)
+  freeRounds?: number;             // Ch 12 free correction rounds per deliverable (default 2)
+  avgPhotosPerSheet?: number;      // Ch 11.2 default (6)
+  messageTemplates?: Record<string, { ta?: string; en?: string }>; // Ch 15 editable WhatsApp texts
 }
+/** Ch 13.2 print order. */
 export interface PrintItem { id: ID; name: string; config?: string }
 export interface PrintOrder { id: ID; projectId: ID; vendor: string; items: PrintItem[]; sentDate?: ISODate; expectedDate?: ISODate; vendorCost?: number; receivedDate?: ISODate; quality: "pending" | "passed" | "failed"; qualityNote?: string }
+/** Ch 14.3 monthly marketing spend per source and campaign. */
 export interface MarketingSpend { id: ID; month: string; source: string; campaign: string; amount: number }
+/** Ch 10.2: due = base + days. base D = last event day; "link" = (legacy) day a client link was sent; "start" = day album design starts. */
 export interface DeadlineItem { key: string; label: string; base: "D" | "link" | "start" | "payment"; days: number; note?: string }
-export interface AlbumTemplate { id: ID; code: string; name: string; tags: string[]; hue: number; preview?: string; pages?: string[]; active: boolean }
+export interface AlbumTemplate { id: ID; code: string; name: string; tags: string[]; hue: number; preview?: string; /** Every page of an uploaded album-template PDF (JPEG data-URLs); preview = page 1. */ pages?: string[]; active: boolean }
 export interface SheetSource { id: ID; name: string; url: string; sheetTab?: string; mapping: Record<string, string>; lastSync: string; status: "ok" | "error"; leadsImported: number }
 
 export type Role = "owner" | "admin" | "staff" | "crew" | "editor" | "customer";
@@ -574,6 +607,7 @@ export interface Plan { id: ID; name: string; monthly: number; seats: number | "
 export interface Subscription { planId: string | null; started: ISODate; ends: ISODate; storageUsedMb: number; storageLimitMb: number; suspended?: boolean }
 export interface PlanPurchase { id: ID; studioId: ID; studioName: string; planId: string; months: number; amount: number; gst: number; total: number; paymentId: string; invoiceNo: string; paidAt: string; starts: ISODate; ends: ISODate }
 
+// ---- backend-only types ----
 export interface Studio {
   id: ID; slug: string; brand: Brand; business: Business;
   planId: string | null; started: ISODate; ends: ISODate; suspended: boolean; storageUsedMb: number; storageLimitMb: number;

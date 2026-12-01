@@ -1,3 +1,4 @@
+// Sign-up (studio + owner + trial), login, logout, invite accept, password reset/change.
 import { z } from "zod";
 import { row, rows, run, table, tx } from "../db/connection.js";
 import { Docs } from "../db/docs.js";
@@ -27,6 +28,7 @@ export const SignupInput = z.object({
   password: z.string().min(8).max(100),
 });
 
+/** Seed a new studio with the standard catalogues so it is usable on day one. */
 export async function seedCatalogs(docs: Docs) {
   for (const x of D.eventTypes) await docs.put("eventTypes", x);
   for (const x of D.crewRoles) await docs.put("crewRoles", x);
@@ -90,6 +92,7 @@ export async function login(raw: unknown) {
     }
     throw unauthorized("Invalid email or password");
   }
+  // Ch 18: Owner / Admin with 2-step login switched on need the 6-digit code from their authenticator app
   if ((u.role === "owner" || u.role === "admin") && u.totp_enabled && u.totp_secret) {
     if (!code) throw new HttpError(401, "Enter the 6-digit code from your authenticator app", "two_step_required");
     if (!totpValid(u.totp_secret, code, now().getTime())) {
@@ -101,11 +104,13 @@ export async function login(raw: unknown) {
   return await startSession(u.id, u.studio_id);
 }
 
+// ---------- crew quick login (CREW_QUICK_LOGIN=1): pick your name, no password, crew-only access ----------
 async function quickStudio(slug?: string, memberId?: string) {
   if (!config.crewQuickLogin) throw forbidden("Quick crew login is switched off on the server (CREW_QUICK_LOGIN=1 is not set, or the backend was not restarted)");
   if (slug) { const st = await getStudioBySlug(slug); if (!st) throw badRequest(`No studio called "${slug}"`); return st; }
   let all = await listStudios();
   if (all.length === 0) {
+    // Auto-bootstrap default studio when database is empty so crew quick login works out of the box
     const { studio } = await createStudio(
       { studioName: "Studio CRM", ownerName: "Studio Owner", email: "demo@studio.test", phone: "9876500000", password: "Demo@1234" },
       { planId: "business", trialDays: 365 }
@@ -113,7 +118,7 @@ async function quickStudio(slug?: string, memberId?: string) {
     return studio;
   }
   if (all.length === 1) return all[0];
-  if (memberId) {
+  if (memberId) { // several studios in this database: the member id tells which one
     const r = await row<{ studio_id: string }>(`SELECT studio_id FROM ${table("members")} WHERE id = ? LIMIT 1`, memberId);
     const st = r && all.find((x) => x.id === r.studio_id);
     if (st) return st;
@@ -163,10 +168,11 @@ export async function crewQuickLogin(raw: unknown) {
     m = newMem;
   }
   if (!m) throw unauthorized("This name is not a crew member on the server (the list on this screen may be demo data — log in as admin once so the real team loads)");
+  // One member can be both a shooter and an editor: each gets its own limited login, picked with `as`.
   const wantRole: "crew" | "editor" = as === "editor" || (!as && !m.isCrew) ? "editor" : "crew";
   if (wantRole === "crew" && !m.isCrew) throw forbidden("This person is not crew — sign in as Editor");
   const mine = await rows<UserRow>("SELECT * FROM users WHERE studio_id = ? AND member_id = ?", st.id, m.id);
-  if (mine.some((x) => x.role !== "crew" && x.role !== "editor")) throw forbidden("This person has a full login — sign in with email and password");
+  if (mine.some((x) => x.role !== "crew" && x.role !== "editor")) throw forbidden("This person has a full login — sign in with email and password"); // never a way into an owner / staff account
   let u = mine.find((x) => x.role === wantRole);
   if (u && !u.active) throw unauthorized("This login is switched off");
   if (!u) { await insertUser({ id: uid("u"), studioId: st.id, memberId: m.id, email: `${wantRole}-${m.id}@quick-login.invalid`, role: wantRole, active: true }); u = (await rows<UserRow>("SELECT * FROM users WHERE studio_id = ? AND member_id = ? AND role = ?", st.id, m.id, wantRole))[0]!; }
@@ -175,6 +181,7 @@ export async function crewQuickLogin(raw: unknown) {
 
 export const logout = (token: string) => revokeSession(token);
 
+// ---------- invite / reset ----------
 const TTL_INVITE_DAYS = 7;
 export async function createInvite(c: Ctx, userRow: UserRow) {
   const raw = randomToken(24);
@@ -221,7 +228,7 @@ export async function forgotPassword(raw: unknown) {
     await sendMail({ to: email, subject: "Reset your Studio CRM password", text: `Reset your password (valid 1 hour): ${link}` });
     if (!config.isProd) devLink = link;
   }
-  return { ok: true, ...(devLink ? { devLink } : {}) };
+  return { ok: true, ...(devLink ? { devLink } : {}) }; // same answer whether or not the email exists
 }
 export async function resetPassword(raw: unknown) {
   const { token, password } = parse(z.object({ token: z.string().min(10), password: z.string().min(8).max(100) }), raw);
@@ -229,7 +236,7 @@ export async function resetPassword(raw: unknown) {
   const r = await findByHash("reset_token_hash", "reset_expires", token);
   if (!r) throw badRequest("This reset link is not valid or has expired");
   await run("UPDATE users SET password_hash = ?, reset_token_hash = NULL, reset_expires = NULL, failed_logins = 0, locked_until = NULL WHERE id = ?", hashPassword(password), r.id);
-  await revokeUserSessions(r.id);
+  await revokeUserSessions(r.id); // every device is signed out
   return { ok: true };
 }
 export async function changePassword(c: Ctx, raw: unknown) {
@@ -241,6 +248,7 @@ export async function changePassword(c: Ctx, raw: unknown) {
   return { ok: true };
 }
 
+/** What the app needs right after login: who am I, which studio, which plan, what is unlocked. */
 export async function me(c: Ctx) {
   const plans = await listPlans();
   const members = await c.docs.list<Member>("members");
@@ -256,7 +264,9 @@ export async function me(c: Ctx) {
   };
 }
 
+// ---------- 2-step login for Owner / Admin (Ch 18) ----------
 const need2faRole = (c: Ctx) => { if (c.user.role !== "owner" && c.user.role !== "admin") throw badRequest("2-step login is for the owner and admins"); };
+/** Step 1: make a secret (shown once as a key / otpauth link for the authenticator app). It is not active until confirmed with a code. */
 export async function twoStepSetup(c: Ctx) {
   need2faRole(c);
   const u = (await userRowById(c.user.id))!;
@@ -265,6 +275,7 @@ export async function twoStepSetup(c: Ctx) {
   await run("UPDATE users SET totp_secret = ?, totp_enabled = 0 WHERE id = ?", secret, u.id);
   return { secret, otpauth: `otpauth://totp/${encodeURIComponent(c.studio.brand.name)}:${encodeURIComponent(u.email)}?secret=${secret}&issuer=${encodeURIComponent(c.studio.brand.name)}` };
 }
+/** Step 2: the first valid code turns it on. */
 export async function twoStepEnable(c: Ctx, raw: unknown) {
   need2faRole(c);
   const { code } = parse(z.object({ code: z.string().trim().regex(/^\d{6}$/, "The code is 6 digits") }), raw);
@@ -275,6 +286,7 @@ export async function twoStepEnable(c: Ctx, raw: unknown) {
   await log(c, "Settings", "Updated", `${c.actor} turned on 2-step login`, "/settings");
   return { enabled: true };
 }
+/** Turning it off needs the password AND a current code. */
 export async function twoStepDisable(c: Ctx, raw: unknown) {
   need2faRole(c);
   const { code, password } = parse(z.object({ code: z.string().trim().regex(/^\d{6}$/), password: z.string().min(1).max(100) }), raw);

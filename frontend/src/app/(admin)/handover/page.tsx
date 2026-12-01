@@ -91,6 +91,7 @@ function HandoverPageInner() {
     [router]
   );
 
+  // ---------- Auto-Connect & Deduplicate Handovers from Backend ----------
   const [serverStorageBytes, setServerStorageBytes] = React.useState<number | null>(
     null
   );
@@ -104,6 +105,7 @@ function HandoverPageInner() {
           const u = await getStorageUsage();
           if (!cancelled) setServerStorageBytes(u.usedBytes);
         } catch {
+          // ignore
         }
       }
     }
@@ -113,6 +115,7 @@ function HandoverPageInner() {
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // ---------- Editing Videos & Client Corrections State ----------
   const [clientFilter, setClientFilter] = React.useState<
     "all" | "waiting" | "changes" | "approved" | "editing" | "to_edit" | "upcoming"
   >("all");
@@ -123,11 +126,13 @@ function HandoverPageInner() {
   const [driveUrl, setDriveUrl] = React.useState("");
   const [linkStatus, setLinkStatus] = React.useState<TaskStatus>("ready");
 
+  // ---------- Crew Handover (SOP File Management) State ----------
   const [crewFilter, setCrewFilter] = React.useState<
     "all" | "pending" | "approved" | "rejected" | "locked" | "completed"
   >("all");
   const [crewSearch, setCrewSearch] = React.useState("");
 
+  // Category / Handover Rejection Modal State
   const [rejectModal, setRejectModal] = React.useState<{
     handover: Handover;
     category: "photo" | "video" | "screenshot" | "all";
@@ -135,6 +140,7 @@ function HandoverPageInner() {
   const [rejectReason, setRejectReason] = React.useState("");
   const [submittingReview, setSubmittingReview] = React.useState(false);
 
+  // Grant Attempts Modal State
   const [grantModal, setGrantModal] = React.useState<{
     handover: Handover;
     category: "photo" | "video";
@@ -143,9 +149,11 @@ function HandoverPageInner() {
   const [grantNote, setGrantNote] = React.useState("");
   const [granting, setGranting] = React.useState(false);
 
+  // Physical copy received modal
   const [recv, setRecv] = React.useState<Handover | null>(null);
   const [disk, setDisk] = React.useState("");
 
+  // Projects map for fast lookup
   const projectsMap = React.useMemo(
     () => new Map(s.projects.map((p) => [p.id, p])),
     [s.projects]
@@ -158,6 +166,7 @@ function HandoverPageInner() {
     return dedupeHandoversClient(s.handovers);
   }, [s.handovers]);
 
+  // ---------- Admin Handover Dashboard Metrics ----------
   const metrics = React.useMemo(() => {
     const hs = dedupedHandovers;
     const totalProjects = activeProjects.length;
@@ -210,6 +219,7 @@ function HandoverPageInner() {
     };
   }, [dedupedHandovers, activeProjects.length, serverStorageBytes]);
 
+  // Tasks (Edited Videos & Deliverables)
   const allTasks = s.tasks.filter((t) => {
     const p = projectsMap.get(t.projectId);
     return p && p.state !== "archived";
@@ -243,6 +253,7 @@ function HandoverPageInner() {
     (t) => t.status === "editing" || t.status === "to_edit" || t.status === "upcoming"
   ).length;
 
+  // Crew missing handovers
   const missingCrew = s.projects
     .filter((p) => p.stage !== "cancelled")
     .flatMap((p) =>
@@ -265,6 +276,7 @@ function HandoverPageInner() {
     )
     .filter((x) => x.m && !x.p.released) as { p: any; e: any; m: any }[];
 
+  // Filtered Crew Handovers
   const crewList = React.useMemo(() => {
     return dedupedHandovers
       .filter((h) => {
@@ -302,6 +314,7 @@ function HandoverPageInner() {
       .sort((a, b) => (b.submittedAt ?? "").localeCompare(a.submittedAt ?? ""));
   }, [dedupedHandovers, projectsMap, s.members, crewSearch, crewFilter]);
 
+  // ---------- Admin SOP Action Handlers ----------
   const handleCategoryDecision = async (
     h: Handover,
     category: "photo" | "video" | "screenshot" | "all",
@@ -505,6 +518,7 @@ function HandoverPageInner() {
   void linkHandoverToPostApi;
   void getHandoverFileUrls;
 
+  // Actions for Client Tasks
   const handleApprove = (t: Task) => {
     const p = projectsMap.get(t.projectId);
     s.patch("tasks", t.id, {
@@ -589,7 +603,7 @@ function HandoverPageInner() {
     const p = projectsMap.get(t.projectId);
     if (!p) return;
     if (!t.outputLink && t.status === "ready" && (t.pdfKey || t.videoKey || t.unitKeys?.some(Boolean))) {
-      const e = s.sendToClient(t.id);
+      const e = s.sendToClient(t.id); // real send: registers the review link on the server and WhatsApps the client
       toast(e ?? `Sent to ${p.clientName} — waiting for approval`, e ? "bad" : "ok");
       return;
     }
@@ -649,6 +663,7 @@ function HandoverPageInner() {
 
   return (
     <div className="omni-surface min-h-screen pb-12 text-[var(--omni-ink)]">
+      {/* Omni Frosted Breadcrumb & Action Top Bar */}
       <div className="border-b border-[var(--omni-line)] bg-white/40 px-5 py-4 backdrop-blur-xl sm:px-8">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-[var(--omni-muted)]">
@@ -681,6 +696,7 @@ function HandoverPageInner() {
             </p>
           </div>
 
+          {/* Omni Production Sub-Nav */}
           <div className="omni-well inline-flex flex-wrap items-center gap-1 rounded-full p-1.5">
             {[
               { href: "/calendar", label: "Shoot Calendar" },
@@ -710,6 +726,7 @@ function HandoverPageInner() {
       </div>
 
       <div className="space-y-6 px-5 pt-6 sm:px-8">
+        {/* ==================== OMNI PILL TABS + WORKSPACE ==================== */}
         <section className="space-y-5">
           <div className="no-scrollbar overflow-x-auto">
             <div className="omni-card inline-flex items-center gap-1.5 rounded-full p-1.5">
@@ -766,14 +783,17 @@ function HandoverPageInner() {
             </div>
           </div>
 
+          {/* ==================== TAB 2: CLIENT SELECTION ==================== */}
           {mainTab === "lowres" && (
             <div>
               <ClientSelectionHub />
             </div>
           )}
 
+          {/* ==================== TAB 1: CREW RAW HANDOVER & ADMIN FILE MANAGEMENT (SOP) ==================== */}
           {mainTab === "crew" && (
             <div className="omni-card mx-auto max-w-[1420px] rounded-[28px] p-4 text-[var(--omni-ink)] sm:p-6">
+              {/* Top Filter & Search Bar */}
               <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <span className="omni-pill grid h-10 w-10 place-items-center rounded-full text-[#6D28D9]">
@@ -788,6 +808,7 @@ function HandoverPageInner() {
                   </Link>
                 </div>
 
+                {/* Center Segmented Control */}
                 <div className="omni-well flex flex-wrap items-center gap-1 rounded-full p-1.5">
                   {[
                     { value: "all" as const, label: "All Projects", count: dedupedHandovers.length },
@@ -830,6 +851,7 @@ function HandoverPageInner() {
                   })}
                 </div>
 
+                {/* Right Search Pill + Clear + Plan Badge */}
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="relative w-52 sm:w-60">
                     <input
@@ -866,8 +888,10 @@ function HandoverPageInner() {
                 </div>
               </div>
 
+              {/* Main Body Content */}
               <div className="flex gap-4 sm:gap-6">
                 <div className="min-w-0 flex-1 space-y-6">
+                  {/* Overdue Crew Handovers Alert (Omni Obsidian Card) */}
                   {missingCrew.length > 0 && (
                     <div className="omni-card-dark space-y-2.5 rounded-[24px] p-4 text-white">
                       <div className="flex items-center gap-2 text-xs font-semibold text-white">
@@ -910,6 +934,7 @@ function HandoverPageInner() {
                     </div>
                   )}
 
+                  {/* SOP Client Cards — one per client */}
                   {crewList.length === 0 ? (
                     <div className="rounded-[24px] border border-dashed border-[#CFC9BA] bg-[#FAF6F0] p-10 text-center text-[#6E5340]">
                       <EmptyState
@@ -948,10 +973,12 @@ function HandoverPageInner() {
             </div>
           )}
 
+          {/* ==================== TAB 3: EDITING VIDEO REVIEW & CORRECTION ==================== */}
           {mainTab === "client" && <EditingReview />}
         </section>
       </div>
 
+      {/* ==================== MODAL: REJECT CATEGORY OR HANDOVER ==================== */}
       <Modal
         open={!!rejectModal}
         onClose={() => !submittingReview && setRejectModal(null)}
@@ -1032,6 +1059,7 @@ function HandoverPageInner() {
         </div>
       </Modal>
 
+      {/* ==================== MODAL: GRANT ADDITIONAL UPLOAD ATTEMPTS ==================== */}
       <Modal
         open={!!grantModal}
         onClose={() => !granting && setGrantModal(null)}
@@ -1078,6 +1106,7 @@ function HandoverPageInner() {
         </div>
       </Modal>
 
+      {/* ==================== MODAL: PHYSICAL COPY RECEIVED ==================== */}
       <Modal
         open={!!recv}
         onClose={() => setRecv(null)}
@@ -1116,6 +1145,7 @@ function HandoverPageInner() {
         </Field>
       </Modal>
 
+      {/* ==================== MODAL: CLIENT CHANGES REQUEST ==================== */}
       <Modal
         open={!!changeTask}
         onClose={() => setChangeTask(null)}
@@ -1154,6 +1184,7 @@ function HandoverPageInner() {
         </div>
       </Modal>
 
+      {/* ==================== MODAL: UPDATE GOOGLE DRIVE LINK & STATUS ==================== */}
       <Modal
         open={!!linkTask}
         onClose={() => setLinkTask(null)}

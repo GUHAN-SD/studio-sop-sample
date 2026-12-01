@@ -3,6 +3,7 @@ import { nowIso } from "../lib/clock.js";
 
 export type { Coll } from "./connection.js";
 
+/** Document access for one studio: one table per collection, every query filtered by studio_id. Newest first, like the frontend store. */
 export class Docs {
   constructor(public readonly studioId: string) {}
 
@@ -24,6 +25,7 @@ export class Docs {
     const cur = await this.get<T>(coll, id);
     if (!cur) return undefined;
     const next = { ...cur, ...p } as T;
+    // undefined in the patch means "clear this field"
     for (const k of Object.keys(p)) if ((p as Record<string, unknown>)[k] === undefined) delete (next as Record<string, unknown>)[k];
     return this.put(coll, next);
   }

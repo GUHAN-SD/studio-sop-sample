@@ -1,3 +1,4 @@
+// Client portal: one private link per project showing dates, payments and files. No login — the token is the key.
 import { row } from "../db/connection.js";
 import { addPublicToken } from "../db/repo.js";
 import { projectMoney } from "../domain/rules.js";
@@ -25,6 +26,6 @@ export async function portalView(c: Ctx, projectId: string) {
     schedule: p.schedule.map((s) => ({ label: s.label, amount: s.amount, due: s.due, status: s.status })),
     steps: p.steps.map((s) => ({ label: s.label, date: s.date, done: s.done })),
     deliverables: snap.tasks.filter((t: Task) => t.projectId === projectId).map((t) => ({ title: t.title, status: t.status, reviewToken: t.sentToClientAt && t.status === "ready" ? t.reviewToken : undefined })),
-    files: p.released ? { driveLink: p.driveLink } : null,
+    files: p.released ? { driveLink: p.driveLink } : null, // final files appear only after release
   };
 }

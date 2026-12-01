@@ -17,6 +17,7 @@ import { getUsage, proxyDriveChunk } from "../../services/storage.js";
 
 export const projects = Router();
 
+// ---- projects (office) ----
 projects.get("/projects", office, h((req) => P.listProjects(req.ctx, { state: q(req, "state"), q: q(req, "q") })));
 projects.get("/projects/:id", office, h((req) => P.projectDetail(req.ctx, param(req, "id"))));
 projects.patch("/projects/:id", office, h((req) => P.updateProject(req.ctx, param(req, "id"), req.body)));
@@ -31,6 +32,7 @@ projects.delete("/projects/:id", office, h(async (req) => { await P.deleteProjec
 projects.get("/projects/:id/portal-link", office, h((req) => portalLink(req.ctx, param(req, "id"))));
 projects.post("/projects/:id/tasks/from-deliverables", office, h((req) => Post.createTasksFromDeliverables(req.ctx, param(req, "id"))));
 
+// ---- shoots + team ----
 projects.post("/projects/:id/shoots", office, h((req, res) => { res.status(201); return P.saveShoot(req.ctx, param(req, "id"), req.body); }));
 projects.put("/projects/:id/shoots/:eid", office, h((req) => P.saveShoot(req.ctx, param(req, "id"), { ...req.body, id: param(req, "eid") })));
 projects.delete("/projects/:id/shoots/:eid", office, h(async (req) => { await P.cancelShoot(req.ctx, param(req, "id"), param(req, "eid")); }));
@@ -40,9 +42,11 @@ projects.put("/projects/:id/shoots/:eid/slots/:sid/assign", office, h((req) => P
 projects.get("/projects/:id/shoots/:eid/candidates", office, h((req) => P.candidates(req.ctx, param(req, "id"), param(req, "eid"), q(req, "roleId"))));
 projects.get("/projects/:id/shoots/:eid/auto-assign", office, h((req) => P.autoAssign(req.ctx, param(req, "id"), param(req, "eid"))));
 projects.post("/projects/:id/shoots/:eid/auto-assign", office, h((req) => P.applyAssignments(req.ctx, param(req, "id"), param(req, "eid"), (req.body?.picks ?? {}) as Record<string, string>)));
+// crew accept / decline their own slot (the office can do it for them)
 projects.post("/projects/:id/shoots/:eid/slots/:sid/respond", allow("owner", "staff", "crew"), h((req) => P.respondSlot(req.ctx, param(req, "id"), param(req, "eid"), param(req, "sid"), req.body?.accept !== false)));
 projects.put("/projects/:id/shoots/:eid/slots/:sid/stage", allow("owner", "admin", "staff", "crew"), h((req) => P.setSlotStage(req.ctx, param(req, "id"), param(req, "eid"), param(req, "sid"), req.body?.stage)));
 
+// ---- calendar ----
 projects.get("/calendar", allow("owner", "staff", "crew", "editor"), h(async (req) => {
   const from = q(req, "from") ?? today(), to = q(req, "to") ?? addDays(from, 42);
   const own = req.ctx.user.role === "crew" || req.ctx.user.role === "editor";
@@ -52,8 +56,10 @@ projects.get("/team/grid", office, h((req) => P.teamGrid(req.ctx, q(req, "from")
 projects.post("/calendar/blocks", allow("owner", "staff"), h((req, res) => { res.status(201); return P.saveBlock(req.ctx, req.body); }));
 projects.put("/calendar/blocks/:id", allow("owner", "staff"), h((req) => P.saveBlock(req.ctx, req.body, param(req, "id"))));
 projects.delete("/calendar/blocks/:id", allow("owner", "staff"), h(async (req) => { await P.deleteBlock(req.ctx, param(req, "id")); }));
+// a crew member or editor marks their own leave
 projects.post("/me/leave", allow("crew", "editor"), h((req, res) => { res.status(201); return P.saveBlock(req.ctx, { ...req.body, type: "personal", memberId: req.ctx.user.memberId }); }));
 
+/** Crew home: my shoots (default: from 7 days ago to 60 days ahead) with my slot, handover status and payout. */
 projects.get("/me/shoots", allow("crew", "owner", "staff"), h(async (req) => {
   const c = req.ctx;
   const memberId = c.user.role === "crew" ? c.user.memberId : q(req, "memberId") ?? c.user.memberId;
@@ -67,18 +73,23 @@ projects.get("/me/shoots", allow("crew", "owner", "staff"), h(async (req) => {
     })))).sort((a, b) => (a.date + (a.callTime ?? "")).localeCompare(b.date + (b.callTime ?? "")));
 }));
 
+// ---- payments ----
 projects.get("/payments", office, h((req) => M.listPayments(req.ctx, { projectId: q(req, "projectId") })));
 projects.post("/payments", office, h((req, res) => { res.status(201); return M.recordPayment(req.ctx, req.body); }));
 projects.post("/projects/:id/payment-request", office, h((req) => M.sendPaymentRequest(req.ctx, param(req, "id"))));
 projects.post("/projects/:id/release-final", office, h((req) => M.releaseFinal(req.ctx, param(req, "id"), req.body)));
 
-const handoverAccess = allow("owner", "admin", "staff", "crew");
+// ---- footage hand-over ----
+const handoverAccess = allow("owner", "admin", "staff", "crew"); // crew: upload, own files, request permission, lock own session
+// Review / grant / unlock / delete / low-res are decisions for the office only — crew can never do them.
 projects.get("/handovers", handoverAccess, h((req) => Post.listHandovers(req.ctx, { projectId: q(req, "projectId") })));
 projects.post("/handovers", handoverAccess, h((req, res) => { res.status(201); return Post.submitHandover(req.ctx, req.body); }));
 projects.put("/handovers/:id/received", office, h((req) => Post.markHandoverReceived(req.ctx, param(req, "id"), String(req.body?.storedAt ?? ""))));
 projects.put("/handovers/:id/status", office, h((req) => Post.setHandoverStatus(req.ctx, param(req, "id"), req.body?.status, typeof req.body?.reason === "string" ? req.body.reason : undefined)));
 
+// ---- editing tasks ----
 const editorOrOffice = allow("owner", "staff", "editor", "crew");
+// Editors and crew only ever touch THEIR OWN task, whatever endpoint under /tasks/:id they call.
 projects.use("/tasks/:id", (req, _res, next) => {
   const c = (req as unknown as AuthReq).ctx;
   if (c.user.role !== "editor" && c.user.role !== "crew") return next();
@@ -104,9 +115,11 @@ projects.post("/tasks/:id/approve", office, h((req) => Post.approveTask(req.ctx,
 projects.post("/tasks/:id/submit-revision", editorOrOffice, h((req) => Post.submitRevision(req.ctx, param(req, "id"))));
 projects.put("/comments/:id/resolve", editorOrOffice, h((req) => Post.resolveComment(req.ctx, param(req, "id"))));
 
+// ---- payments: money is never hard-deleted (Ch 18) — a removed payment is voided and kept ----
 projects.get("/payments/voided", office, h((req) => M.listVoidedPayments(req.ctx, q(req, "projectId"))));
 projects.delete("/payments/:id", office, h((req) => M.voidPayment(req.ctx, param(req, "id"), String(req.body?.reason ?? q(req, "reason") ?? ""))));
 
+// ---- Ch 13: final payment, printing, delivery, hand-over, completion ----
 projects.post("/projects/:id/final-payment", office, h((req) => D.sendFinalPayment(req.ctx, param(req, "id"))));
 projects.post("/projects/:id/final-payment/confirm", office, h((req) => D.confirmFinalPayment(req.ctx, param(req, "id"))));
 projects.get("/print-orders", office, h((req) => D.listPrintOrders(req.ctx, q(req, "projectId"))));
@@ -117,8 +130,9 @@ projects.post("/print-orders/:id/send", office, h((req) => D.sendToPrint(req.ctx
 projects.put("/projects/:id/deliverables/:did/link", office, h((req) => D.setDeliverableLink(req.ctx, param(req, "id"), param(req, "did"), String(req.body?.link ?? ""))));
 projects.post("/projects/:id/final-links", office, h((req) => D.sendFinalLinks(req.ctx, param(req, "id"))));
 projects.post("/projects/:id/deliverables/:did/handover", office, h((req) => D.handOver(req.ctx, param(req, "id"), param(req, "did"), req.body)));
-projects.post("/projects/:id/reopen", office, h((req) => D.reopenCompleted(req.ctx, param(req, "id"))));
+projects.post("/projects/:id/reopen", office, h((req) => D.reopenCompleted(req.ctx, param(req, "id")))); // owner only (checked in the service)
 
+// ---- Ch 10 / 12: deadline plan, album template, internal review, correction summary ----
 projects.post("/projects/:id/deadline-plan/apply", office, h((req) => Post.applyDeadlinePlan(req.ctx, param(req, "id"), req.body?.overwrite === true)));
 projects.put("/tasks/:id/album-template", office, h((req) => Post.setAlbumTemplate(req.ctx, param(req, "id"), String(req.body?.templateId ?? ""), "admin")));
 projects.post("/tasks/:id/send-back", office, h((req) => Post.sendBack(req.ctx, param(req, "id"), String(req.body?.note ?? ""))));
@@ -175,6 +189,7 @@ projects.post("/handovers/:id/files/reject", office, h((req) => Post.rejectHando
 projects.delete("/handovers/:id/files/:fileKey", office, h((req) => Post.deleteHandoverFile(req.ctx, param(req, "id"), decodeURIComponent(param(req, "fileKey")))));
 projects.post("/handovers/:id/link-post", office, h((req) => Post.linkHandoverToPostProduction(req.ctx, param(req, "id"))));
 
+// ---- Studio SOP Tools: Function-wise Low-Resolution Photo & Video Conversion & Client Gallery System ----
 projects.get("/lowres/galleries", office, h((req) => LowRes.listLowResGalleries(req.ctx, q(req, "projectId"))));
 projects.get("/lowres/galleries/:id", office, h((req) => LowRes.getGalleryDetail(req.ctx, param(req, "id"))));
 projects.post("/lowres/convert", office, h((req, res) => { res.status(202); return LowRes.startLowResConversion(req.ctx, req.body); }));

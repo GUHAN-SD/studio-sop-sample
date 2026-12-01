@@ -1,3 +1,4 @@
+// Default catalogues copied into every new studio at sign-up, plus the platform plans.
 import type { CrewRole, Deliverable, EventType, Plan, Preset, Brand, Business, ReminderRule } from "./types.js";
 
 export const eventTypes: EventType[] = [
@@ -73,6 +74,7 @@ export const plans: Plan[] = [
   { id: "pro", name: "Pro", monthly: 2000, seats: 10, brands: 1, pages: 3, popular: true, gates: ["wa_auto", "client_review", "sheet_sync", "finance"], features: ["10 users", "Everything in Studio", "Automatic WhatsApp reminders", "Client review page", "Google Sheet lead sync", "Finance & reports", "3 inquiry pages", "1 Crew Upload Attempt per shoot"] },
   { id: "business", name: "Business", monthly: 4000, seats: "Unlimited", brands: "Unlimited", pages: "Unlimited", gates: ["wa_auto", "client_review", "sheet_sync", "finance", "multi_brand"], features: ["Unlimited users", "Everything in Pro", "3-Time Crew Upload Option (Session 01, 02, 03)", "Multiple brands", "Unlimited inquiry pages", "Priority support"] },
 ];
+/** Trial = Pro features for the trial period after sign-up. */
 export const TRIAL_GATES: Plan["gates"] = ["wa_auto", "client_review", "sheet_sync", "finance"];
 
 export const DEFAULT_RULES: ReminderRule[] = [

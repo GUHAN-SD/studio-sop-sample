@@ -1,4 +1,5 @@
 "use client";
+import { DriveConnect } from "@/components/drive-connect";
 import * as React from "react";
 import Link from "next/link";
 import { WhatsAppSettings } from "@/components/whatsapp-settings";
@@ -21,7 +22,7 @@ function SettingsInner() {
   const s = useStore();
   const params = useSearchParams();
   const [tab, setTab] = React.useState<Tab>((params.get("tab") as Tab) || "brand");
-  React.useEffect(() => { const t = params.get("tab") as Tab | null; if (t) setTab(t); }, [params]);
+  React.useEffect(() => { const t = params.get("tab") as Tab | null; if (t) setTab(t); }, [params]); // sidebar Settings links
   const [q, setQ] = React.useState("");
   const [reset, setReset] = React.useState(false);
   const [dl, setDl] = React.useState<Deliverable | null>(null);
@@ -183,15 +184,15 @@ function SettingsInner() {
               </label>
               <p className="mt-2 text-[13.5px] text-muted">Square image, at least 200×200px. Appears on invoices and public pages.</p>
 
+              {/* 4 Full-App Color Themes (Primary: Body & Background · Secondary: Buttons) */}
               <div className="mt-7">
-                <SectionTitle icon={<Palette size={18} />} title="App Color Theme (5 Presets)" text="Primary changes the full body & background; Secondary changes all buttons across the app." />
+                <SectionTitle icon={<Palette size={18} />} title="App Color Theme (4 Presets)" text="Primary changes the full body & background; Secondary changes all buttons across the app." />
                 <div className="mt-3 grid gap-3 sm:grid-cols-2">
                   {([
-                    { id: "violet", name: "Omni Violet", primary: "#E9E6F2", glow: "#8D1FE4", secondary: "#111318", desc: "Lavender Glass · Obsidian Buttons", swatches: undefined },
-                    { id: "emerald", name: "Royal Emerald", primary: "#E5F3EC", glow: "#10B981", secondary: "#047857", desc: "Mint Glass · Emerald Buttons", swatches: undefined },
-                    { id: "ocean", name: "Ocean Sapphire", primary: "#E6EFFA", glow: "#2563EB", secondary: "#1D4ED8", desc: "Ice Blue Glass · Royal Blue Buttons", swatches: undefined },
-                    { id: "sunset", name: "Warm Sunset", primary: "#FBEFE8", glow: "#F43F5E", secondary: "#BE123C", desc: "Peach Rose Glass · Crimson Buttons", swatches: undefined },
-                    { id: "heritage", name: "Burgundy Sage", primary: "#E8D2B5", glow: "#A5A798", secondary: "#590907", desc: "Sage & Sand Glass · Burgundy Buttons", swatches: ["#A5A798", "#E8D2B5", "#590907"] as const },
+                    { id: "violet", name: "Omni Violet", primary: "#E9E6F2", glow: "#8D1FE4", secondary: "#111318", desc: "Lavender Glass · Obsidian Buttons" },
+                    { id: "emerald", name: "Royal Emerald", primary: "#E5F3EC", glow: "#10B981", secondary: "#047857", desc: "Mint Glass · Emerald Buttons" },
+                    { id: "ocean", name: "Ocean Sapphire", primary: "#E6EFFA", glow: "#2563EB", secondary: "#1D4ED8", desc: "Ice Blue Glass · Royal Blue Buttons" },
+                    { id: "sunset", name: "Warm Sunset", primary: "#FBEFE8", glow: "#F43F5E", secondary: "#BE123C", desc: "Peach Rose Glass · Crimson Buttons" },
                   ] as const).map((th) => {
                     const currentTheme = typeof document !== "undefined" ? (document.documentElement.getAttribute("data-omni-theme") || "violet") : "violet";
                     const active = currentTheme === th.id;
@@ -219,29 +220,16 @@ function SettingsInner() {
                           <div className="mt-0.5 text-[11.5px] text-muted">{th.desc}</div>
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">
-                          {th.swatches ? (
-                            th.swatches.map((hex) => (
-                              <span
-                                key={hex}
-                                title={hex}
-                                className="h-7 w-7 rounded-full border border-black/10 shadow-xs"
-                                style={{ backgroundColor: hex }}
-                              />
-                            ))
-                          ) : (
-                            <>
-                              <span
-                                title="Primary (Body & Background)"
-                                className="h-7 w-7 rounded-full border border-black/10 shadow-xs"
-                                style={{ background: `linear-gradient(135deg, ${th.primary} 0%, ${th.glow} 100%)` }}
-                              />
-                              <span
-                                title="Secondary (Buttons)"
-                                className="h-7 w-7 rounded-full border border-black/10 shadow-xs"
-                                style={{ backgroundColor: th.secondary }}
-                              />
-                            </>
-                          )}
+                          <span
+                            title="Primary (Body & Background)"
+                            className="h-7 w-7 rounded-full border border-black/10 shadow-xs"
+                            style={{ background: `linear-gradient(135deg, ${th.primary} 0%, ${th.glow} 100%)` }}
+                          />
+                          <span
+                            title="Secondary (Buttons)"
+                            className="h-7 w-7 rounded-full border border-black/10 shadow-xs"
+                            style={{ backgroundColor: th.secondary }}
+                          />
                         </div>
                       </button>
                     );
@@ -356,6 +344,7 @@ function SettingsInner() {
 
           {tab === "storage" && (
             <div className="max-w-[780px] space-y-5">
+              <DriveConnect />
               <div className="rounded-card border border-line p-5"><div className="flex justify-between text-sm"><span className="font-semibold">Storage used</span><span className="font-mono">{(s.subscription.storageUsedMb / 1024).toFixed(1)} GB of {(s.subscription.storageLimitMb / 1024).toFixed(0)} GB</span></div><Progress value={s.subscription.storageUsedMb / s.subscription.storageLimitMb} className="mt-3" /></div>
               <div className="rounded-card border border-line p-5"><div className="mb-3 font-semibold">By category</div><div className="space-y-2 text-sm">{[["Proof previews (watermarked)", 2900], ["Receipts & bills", 280], ["Logos & inquiry images", 140], ["Voice notes", 100]].map(([k, v]) => <div key={String(k)} className="flex justify-between"><span>{k}</span><span className="font-mono text-muted">{(Number(v) / 1024).toFixed(2)} GB</span></div>)}</div></div>
               <div className="rounded-card border border-line p-5"><div className="font-semibold">Clean up</div><p className="mt-1 text-sm text-muted">Previews of delivered projects older than 90 days can be removed. Originals stay in Google Drive.</p><Button className="mt-3" variant="secondary" onClick={() => toast("Removed previews for 1 delivered project (demo)")}>Delete old previews</Button></div>
@@ -374,6 +363,7 @@ function SettingsInner() {
         <Input value={danger} onChange={(e) => setDanger(e.target.value)} placeholder={s.brand.name} />
       </Modal>
 
+      {/* ---------- edit modals ---------- */}
       <Modal open={!!dl} onClose={() => setDl(null)} title="Deliverable" width={540} footer={<><Button variant="secondary" onClick={() => setDl(null)}>Cancel</Button><Button disabled={!dl?.text.trim()} onClick={() => { if (dl) {
         const keys = [...dl.text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]);
         const fields = dl.type === "counter" ? keys.map((k) => dl.fields?.find((f) => f.key === k) ?? { key: k, label: k.replace(/_/g, " "), default: "" }) : undefined;

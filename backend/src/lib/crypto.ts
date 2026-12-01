@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 
+// ---- passwords: scrypt (built in, no extra packages) ----
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16);
   const key = crypto.scryptSync(password, salt, 64, { N: 16384, r: 8, p: 1 });
@@ -15,9 +16,11 @@ export function verifyPassword(password: string, stored: string): boolean {
 export const sha256 = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
 export const randomToken = (bytes = 32) => crypto.randomBytes(bytes).toString("base64url");
 
+/** Password rule used at sign-up, invite accept and reset. */
 export const passwordProblem = (p: string): string | null =>
   p.length < 8 ? "Password must be at least 8 characters" : !/[A-Za-z]/.test(p) || !/\d/.test(p) ? "Use letters and at least one number" : null;
 
+// ---- TOTP (RFC 6238, Google Authenticator compatible) for the platform admin 2-step login ----
 const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 export const newTotpSecret = () => {
   const bytes = crypto.randomBytes(20);
@@ -41,6 +44,7 @@ export const totp = (secret: string, atMs = Date.now(), step = 30, digits = 6) =
   const code = ((h[off] & 0x7f) << 24) | (h[off + 1] << 16) | (h[off + 2] << 8) | h[off + 3];
   return String(code % 10 ** digits).padStart(digits, "0");
 };
+/** Accepts the current code and one step either side (clock drift). */
 export const totpValid = (secret: string, code: string, atMs = Date.now()) =>
   [-1, 0, 1].some((d) => { const a = totp(secret, atMs + d * 30_000); return a.length === code.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(code)); });
 

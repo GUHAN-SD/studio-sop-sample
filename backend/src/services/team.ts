@@ -1,3 +1,4 @@
+// Studio settings (brand, business), team members + logins, catalogues (event types, crew roles, deliverables, presets, templates).
 import { z } from "zod";
 import type { Brand, Business, CrewRole, InquiryPage, Member, Preset, Project, Role, Task } from "../domain/types.js";
 import { seatLimit } from "../domain/plans.js";
@@ -13,6 +14,7 @@ import { MESSAGE_DEFAULTS } from "../domain/messages.js";
 import { syncProject } from "./wasync.js";
 import { rebuildStudio } from "../modules/wa/service.js";
 
+// =============== brand + business ===============
 const Url = z.string().trim().max(300).refine((u) => u === "" || /^https?:\/\//.test(u), "Must start with http:// or https://");
 export const BrandPatch = z.object({
   name: z.string().trim().min(2).max(80), slug: z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/, "Use 3–40 letters, numbers or dashes"),
@@ -32,8 +34,8 @@ export async function updateBrand(c: Ctx, raw: unknown): Promise<Brand> {
   const slug = p.slug ?? c.studio.slug;
   await saveStudio({ ...c.studio, brand: { ...brand, slug }, slug });
   c.studio.brand = { ...brand, slug }; c.studio.slug = slug;
-  if (p.slug) for (const pg of await c.docs.list<InquiryPage>("inquiryPages")) await registerInquiry(c, pg);
-  if (p.name) { try { await rebuildStudio(c.studio.id); } catch { } }
+  if (p.slug) for (const pg of await c.docs.list<InquiryPage>("inquiryPages")) await registerInquiry(c, pg); // public links follow the new web address
+  if (p.name) { try { await rebuildStudio(c.studio.id); } catch { /* reminders pick up the name on next sync */ } }
   await log(c, "Settings", "Updated", "Updated brand details", "/settings");
   return c.studio.brand;
 }
@@ -45,13 +47,16 @@ export const BusinessPatch = z.object({
   upi: z.string().trim().max(80).refine((u) => u === "" || /^[\w.\-]{2,}@[\w]{2,}$/.test(u), "UPI id looks like name@bank"),
   bank: z.string().trim().max(500), instagram: Url, youtube: Url, facebook: Url, twitter: Url, website: Url,
   autoComplete: z.boolean(), footageHandoffTime: zTime,
+  // Ch 4–15 settings
   followUpHours: z.number().min(1).max(72), alertHours: z.number().min(1).max(240), allocateSalary: z.boolean(),
   milestones: z.array(z.object({ label: z.string().trim().min(1).max(60), pct: z.number().min(0).max(100), trigger: z.enum(["booking", "before_event", "after_event", "delivery"]).optional(), days: z.number().int().min(0).max(365).optional() })).max(10),
   deadlinePlan: z.array(z.object({ key: z.string().min(1).max(40), label: z.string().trim().min(1).max(80), base: z.enum(["D", "link", "start", "payment"]), days: z.number().int().min(0).max(365), note: z.string().max(200).optional() })).max(30),
   freeRounds: z.number().int().min(0).max(20), avgPhotosPerSheet: z.number().min(1).max(30),
+  // days the studio marks as auspicious (muhurtham) on the shoot calendar
   auspiciousDays: z.array(z.object({ date: zDate, note: z.string().trim().max(60).optional() })).max(800),
 }).partial().strict();
 
+/** Ch 15: studio-edited WhatsApp texts. Only the keys that exist in the default list can be edited; "restore default" = remove the key. */
 export const MessageTemplatePatch = z.object({ key: z.string().min(1).max(40), ta: z.string().max(2000).nullable().optional(), en: z.string().max(2000).nullable().optional() });
 export async function listMessageTemplates(c: Ctx) {
   return MESSAGE_DEFAULTS.map((d) => ({ ...d, custom: { ta: c.studio.business.messageTemplates?.[d.key]?.ta, en: c.studio.business.messageTemplates?.[d.key]?.en } }));
@@ -73,7 +78,7 @@ export async function updateMessageTemplate(c: Ctx, raw: unknown) {
   await saveStudio({ ...c.studio, business });
   c.studio.business = business;
   await log(c, "Settings", "Updated", `Edited WhatsApp text: ${def.title}`, "/settings");
-  try { await rebuildStudio(c.studio.id); } catch { }
+  try { await rebuildStudio(c.studio.id); } catch { /* texts are rebuilt on the next sync */ }
   return (await listMessageTemplates(c)).find((d) => d.key === x.key);
 }
 
@@ -87,6 +92,7 @@ export async function updateBusiness(c: Ctx, raw: unknown): Promise<Business> {
   return business;
 }
 
+// =============== members ===============
 const roleFor = (m: { type: string; isCrew: boolean; isEditor: boolean }, want?: Role): Role => want ?? (m.type === "staff" ? "staff" : m.isCrew ? "crew" : m.isEditor ? "editor" : "staff");
 
 export const MemberInput = z.object({
@@ -95,6 +101,7 @@ export const MemberInput = z.object({
   roleLabel: z.string().trim().min(1).max(60), crewRoleIds: z.array(zId).max(20).default([]), capacity: z.number().int().min(1).max(20).default(1),
   payoutSingle: z.number().min(0).max(1_000_000).optional(), payoutFull: z.number().min(0).max(1_000_000).optional(), external: z.boolean().optional(),
   invite: z.boolean().optional(), loginRole: z.enum(["staff", "crew", "editor"]).optional(),
+  // Ch 2 / 6 / 17 member fields
   address: z.string().trim().max(300).optional(), aadhaarLast4: z.string().regex(/^\d{4}$/, "Only the last 4 digits of Aadhaar are stored").or(z.literal("")).optional(),
   aadhaarCopy: z.string().max(900_000).optional(), bankUpi: z.string().trim().max(120).optional(),
   departments: z.array(z.enum(["production", "post", "sales", "admin"])).max(4).optional(), leaveFrom: zDate.or(z.literal("")).optional(), leaveTo: zDate.or(z.literal("")).optional(),
@@ -109,6 +116,7 @@ async function checkSeat(c: Ctx, adding = 1) {
   if (lim !== "Unlimited" && await seatsUsed(c) + adding > lim) throw conflict(`Your plan allows ${lim} users. Upgrade in Billing to add more.`);
 }
 
+/** Ch 18: Aadhaar (last 4 + masked copy) and bank / UPI details are visible to Owner and Admin only. */
 export const redactMember = <T extends Partial<Member>>(c: Ctx, m: T): T => {
   if (c.user.role === "owner" || c.user.role === "admin") return m;
   const { aadhaarLast4: _a, aadhaarCopy: _b, bankUpi: _c, ...rest } = m;
@@ -178,12 +186,14 @@ export async function updateMember(c: Ctx, id: string, raw: unknown) {
       if (status === "active" && cur.status === "inactive") await run("UPDATE users SET active = 1 WHERE id = ?", u.id);
       if (loginRole && u.role !== "owner") { await run("UPDATE users SET role = ? WHERE id = ?", loginRole, u.id); await revokeUserSessions(u.id); }
     }
+    // a changed phone or name must reach the reminder queue
     if (x.phone || x.name) for (const p of await c.docs.list<Project>("projects")) if (p.state !== "archived" && p.events.some((e) => e.slots.some((s) => s.memberId === id))) await syncProject(c, p, false);
     await log(c, "Team", "Updated", `Updated ${next.name}`, "/team");
     return next;
   });
 }
 
+/** Upcoming shoots and open editing work that would be orphaned if this person left. */
 export async function futureWork(c: Ctx, memberId: string) {
   const out: string[] = [];
   const t = today();
@@ -224,6 +234,7 @@ export async function removeMember(c: Ctx, id: string) {
   await log(c, "Team", "Deleted", `Removed ${m.name}`, "/team");
 }
 
+// =============== catalogues ===============
 const Id = zId.optional();
 const Schemas = {
   eventTypes: z.object({ id: Id, name: z.string().trim().min(1).max(60), icon: z.string().trim().max(10).default("📷") }),
@@ -261,6 +272,7 @@ export async function deleteCatalogItem(c: Ctx, name: CatalogName, id: string) {
   await c.docs.remove(name, id);
 }
 
+// =============== inquiry pages ===============
 export async function registerInquiry(c: Ctx, pg: InquiryPage) {
   await dropPublicTokensFor(c.studio.id, pg.id);
   await addPublicToken(`${c.studio.brand.slug}/${pg.slug}`, "inquiry", c.studio.id, pg.id);

@@ -15,6 +15,7 @@ type Raw = Request & { rawBody?: string };
 
 system.get("/health", h<Request>(() => ({ ok: true, time: new Date().toISOString() })));
 
+/** Run the periodic jobs from an external cron (needed only when WA_WORKER=off or the host sleeps). */
 system.post("/jobs/run", h<Request>(async (req) => {
   const given = String(req.headers["x-cron-secret"] ?? "");
   if (!config.cronSecret || !safeEqual(given, config.cronSecret)) throw forbidden();
@@ -23,6 +24,7 @@ system.post("/jobs/run", h<Request>(async (req) => {
   return { reminders, studios };
 }));
 
+// ---- Meta WhatsApp webhook (delivery receipts). One URL for every studio; the studio is found from its verify token / phone number id. ----
 const waRows = async () => (await rows<{ studio_id: string; data: wa.WaSettings }>("SELECT studio_id, data FROM wa_settings")).map((r) => ({ studioId: r.studio_id, s: r.data }));
 
 system.get("/wa/webhook", h<Request>(async (req, res) => {
@@ -51,6 +53,7 @@ system.post("/wa/webhook", h<Raw>(async (req, res) => {
 
 system.post("/webhooks/razorpay", h<Raw>(async (req) => ({ ok: true, handled: await razorpayWebhook(req.rawBody ?? "", String(req.headers["x-razorpay-signature"] ?? "") || undefined) })));
 
+/** Test helper: move the server clock. Only exists outside production. */
 system.post("/_test/clock", h<Request>((req) => {
   if (!config.allowClock) throw notFound();
   const v = req.body?.now;

@@ -22,9 +22,11 @@ import { forbidden, notFound } from "../../lib/errors.js";
 
 export const back = Router();
 
+// ---- role scoping for the generic sync (crew / editor must never see or change the whole studio) ----
 type Any = { id: string; memberId?: string; editorId?: string; taskId?: string; projectId?: string | null; events?: { slots?: { memberId?: string }[] }[] };
 const OFFICE_ROLES = ["owner", "admin", "staff"];
 const isOfficeUser = (c: import("../../services/ctx.js").Ctx) => OFFICE_ROLES.includes(c.user.role);
+/** Collections every signed-in member may read (reference data, no client or money information). */
 const SHARED_READ = new Set<string>(["eventTypes", "crewRoles", "deliverables", "presets", "albumTemplates", "members", "notifications"]);
 function scopeForRole(c: import("../../services/ctx.js").Ctx, data: Record<string, unknown>) {
   if (isOfficeUser(c)) return;
@@ -49,12 +51,13 @@ function scopeForRole(c: import("../../services/ctx.js").Ctx, data: Record<strin
     data[k] = k in mine ? mine[k] : [];
   }
 }
+/** Write rules of /data/* for crew + editor. Returns "ignore" when the write must be silently dropped (the dedicated, checked endpoint already did the real work). */
 async function roleDataGuard(req: import("../util.js").AuthReq, c: Coll, id?: string): Promise<"ok" | "ignore"> {
   const ctx = req.ctx;
   if (isOfficeUser(ctx)) return "ok";
   const me = ctx.user.memberId;
   const body = (req.body ?? {}) as Any;
-  if (c === "handovers" || c === "tasks") return "ignore";
+  if (c === "handovers" || c === "tasks") return "ignore"; // crew: /handovers/* endpoints · editor: /tasks/* endpoints decide, never the generic sync
   if (c === "notifications") { if (req.method === "DELETE") throw forbidden(); return "ok"; }
   const own = async (coll: Coll) => { const cur = id ? await ctx.docs.get<Any>(coll, id) : undefined; if (cur && cur.memberId !== me) throw forbidden("This record is not yours"); };
   if (ctx.user.role === "crew" && (c === "expenses" || c === "blocks")) {
@@ -71,6 +74,7 @@ async function roleDataGuard(req: import("../util.js").AuthReq, c: Coll, id?: st
   throw forbidden("Your role cannot change this data");
 }
 
+// ---- full bootstrap & generic data sync ----
 back.get("/bootstrap", allow("owner", "admin", "staff", "crew", "editor"), h(async (req) => {
   const result: Record<string, unknown> = {};
   for (const c of COLLS) {
@@ -80,8 +84,8 @@ back.get("/bootstrap", allow("owner", "admin", "staff", "crew", "editor"), h(asy
       result[c] = await req.ctx.docs.list(c);
     }
   }
-  scopeForRole(req.ctx, result);
-  result.members = (result.members as import("../../domain/types.js").Member[]).map((m) => T.redactMember(req.ctx, m));
+  scopeForRole(req.ctx, result); // crew / editor only receive their own slice of the studio's data
+  result.members = (result.members as import("../../domain/types.js").Member[]).map((m) => T.redactMember(req.ctx, m)); // Ch 18: Aadhaar / bank only for Owner + Admin
   return {
     ...result,
     brand: req.ctx.studio.brand,
@@ -98,6 +102,7 @@ back.get("/bootstrap", allow("owner", "admin", "staff", "crew", "editor"), h(asy
   };
 }));
 
+/** The generic sync endpoints still obey the money / lock rules (Ch 13.3, Ch 18). */
 const dataGuard = async (req: import("../util.js").AuthReq, c: Coll, id?: string) => {
   const body = (req.body ?? {}) as { projectId?: string | null };
   if (c === "expenses") { const cur = id ? await req.ctx.docs.get<Expense>("expenses", id) : undefined; await assertNotLocked(req.ctx, cur?.projectId ?? body.projectId); }
@@ -116,6 +121,7 @@ back.post("/data/:coll", allow("owner", "admin", "staff", "crew", "editor"), h(a
       (x) => x.projectId === incoming.projectId && x.eventId === incoming.eventId && x.memberId === incoming.memberId
     );
     if (sameShootMember && sameShootMember.id !== incoming.id) {
+      // Never create a duplicate row for the same (projectId, eventId, memberId)
       return sameShootMember;
     }
   }
@@ -135,7 +141,7 @@ back.delete("/data/:coll/:id", allow("owner", "admin", "staff", "crew", "editor"
   if (!COLLS.includes(c)) throw notFound("Unknown collection");
   if (await roleDataGuard(req, c, req.params.id) === "ignore") return { ok: true };
   await dataGuard(req, c, req.params.id);
-  if (c === "payments") {
+  if (c === "payments") { // never hard-deleted: kept as a voided payment (the browser may have saved its own voided copy first)
     const kept = await req.ctx.docs.get("voidedPayments", req.params.id);
     if (!await req.ctx.docs.get<Payment>("payments", req.params.id)) return { ok: true };
     await voidPayment(req.ctx, req.params.id, String(req.query.reason ?? "Removed"), !!kept);
@@ -145,6 +151,7 @@ back.delete("/data/:coll/:id", allow("owner", "admin", "staff", "crew", "editor"
   return { ok: true };
 }));
 
+// ---- dashboard + inbox ----
 back.get("/dashboard", office, h((req) => F.dashboard(req.ctx)));
 back.get("/notifications", allow("owner", "staff", "crew", "editor"), h((req) => F.listNotifications(req.ctx, qn(req, "limit", 100))));
 back.post("/notifications/read-all", allow("owner", "staff", "crew", "editor"), h(async (req) => { await F.markAllRead(req.ctx); return { ok: true }; }));
@@ -152,6 +159,7 @@ back.get("/activity", office, h((req) => F.listActivity(req.ctx, qn(req, "limit"
 back.get("/messages", office, h((req) => F.listMessages(req.ctx, { projectId: q(req, "projectId"), limit: qn(req, "limit", 200) })));
 back.put("/messages/:id/status", office, h((req) => F.markMessage(req.ctx, param(req, "id"), req.body?.status)));
 
+// ---- expenses, payouts, finance ----
 back.get("/expenses", allow("owner", "staff", "crew"), h((req) => F.listExpenses(req.ctx, { projectId: q(req, "projectId"), status: q(req, "status"), from: q(req, "from"), to: q(req, "to") })));
 back.post("/expenses", allow("owner", "staff", "crew"), h((req, res) => { res.status(201); return F.createExpense(req.ctx, req.body); }));
 back.put("/expenses/:id/status", office, h((req) => F.setExpenseStatus(req.ctx, param(req, "id"), req.body?.status)));
@@ -160,6 +168,7 @@ back.get("/finance/report", ownerOnly, h((req) => F.financeReport(req.ctx, { fro
 back.get("/finance/payouts", allow("owner", "staff", "crew"), h((req) => F.payouts(req.ctx, { memberId: q(req, "memberId"), from: q(req, "from"), to: q(req, "to") })));
 back.put("/finance/payouts/paid", office, h((req) => F.markPayout(req.ctx, String(req.body?.projectId), String(req.body?.eventId), String(req.body?.slotId), req.body?.paid !== false)));
 
+// ---- Ch 14: P&L (Owner / Admin), marketing spend ----
 back.get("/finance/pnl/projects/:id", office, h((req) => Rep.projectPnl(req.ctx, param(req, "id"))));
 back.get("/finance/pnl/company", office, h((req) => Rep.companyReport(req.ctx, req.query)));
 back.get("/finance/pnl/company.csv", office, h(async (req, res) => { res.type("text/csv"); return await Rep.companyReportCsv(req.ctx, req.query); }));
@@ -169,13 +178,16 @@ back.post("/finance/marketing-spend", office, h((req, res) => { res.status(201);
 back.put("/finance/marketing-spend/:id", office, h((req) => Rep.saveMarketingSpend(req.ctx, req.body, param(req, "id"))));
 back.delete("/finance/marketing-spend/:id", office, h(async (req) => { await Rep.deleteMarketingSpend(req.ctx, param(req, "id")); }));
 
+// ---- Ch 15: editable WhatsApp texts (Tamil + English) ----
 back.get("/settings/messages", allow("owner", "staff"), h((req) => T.listMessageTemplates(req.ctx)));
 back.put("/settings/messages", ownerOnly, h((req) => T.updateMessageTemplate(req.ctx, req.body)));
 
+// ---- settings ----
 back.get("/settings", allow("owner", "staff"), h((req) => ({ brand: req.ctx.studio.brand, business: { ...req.ctx.studio.business, bank: req.ctx.user.role === "owner" ? req.ctx.studio.business.bank : "" } })));
 back.put("/settings/brand", ownerOnly, h((req) => T.updateBrand(req.ctx, req.body)));
 back.put("/settings/business", ownerOnly, h((req) => T.updateBusiness(req.ctx, req.body)));
 
+// ---- team ----
 back.get("/team/members", allow("owner", "staff"), h((req) => T.listMembers(req.ctx)));
 back.post("/team/members", ownerOnly, h((req, res) => { res.status(201); return T.addMember(req.ctx, req.body); }));
 back.put("/team/members/:id", ownerOnly, h((req) => T.updateMember(req.ctx, param(req, "id"), req.body)));
@@ -183,12 +195,14 @@ back.delete("/team/members/:id", ownerOnly, h(async (req) => { await T.removeMem
 back.post("/team/members/:id/invite", ownerOnly, h((req) => T.inviteMember(req.ctx, param(req, "id"), req.body)));
 back.get("/team/members/:id/future-work", ownerOnly, h((req) => T.futureWork(req.ctx, param(req, "id"))));
 
+// ---- catalogues (event types, crew roles, deliverables, presets, message templates) ----
 const cat = (req: { params: Record<string, string> }) => { const n = req.params.name as T.CatalogName; if (!T.CATALOGS.includes(n)) throw notFound("Unknown list"); return n; };
 back.get("/catalog/:name", allow("owner", "staff", "crew", "editor"), h((req) => T.listCatalog(req.ctx, cat(req))));
 back.post("/catalog/:name", ownerOnly, h((req, res) => { res.status(201); return T.saveCatalogItem(req.ctx, cat(req), req.body); }));
 back.put("/catalog/:name/:id", ownerOnly, h((req) => T.saveCatalogItem(req.ctx, cat(req), req.body, param(req, "id"))));
 back.delete("/catalog/:name/:id", ownerOnly, h(async (req) => { await T.deleteCatalogItem(req.ctx, cat(req), param(req, "id")); }));
 
+// ---- inquiry pages + Google Sheets ----
 back.get("/inquiry-pages", office, h((req) => T.listInquiryPages(req.ctx)));
 back.post("/inquiry-pages", ownerOnly, h((req, res) => { res.status(201); return T.saveInquiryPage(req.ctx, req.body); }));
 back.put("/inquiry-pages/:id", ownerOnly, h((req) => T.saveInquiryPage(req.ctx, req.body, param(req, "id"))));
@@ -199,6 +213,7 @@ back.put("/sheets/:id", ownerOnly, h((req) => I.saveSheet(req.ctx, req.body, par
 back.delete("/sheets/:id", ownerOnly, h(async (req) => { await I.deleteSheet(req.ctx, param(req, "id")); }));
 back.post("/sheets/:id/sync", ownerOnly, h((req) => I.syncSheet(req.ctx, param(req, "id"))));
 
+// ---- WhatsApp reminders ----
 back.get("/reminders", office, h((req) => R.overview(req.ctx)));
 back.put("/reminders/rules", ownerOnly, h((req) => R.saveRules(req.ctx, req.body)));
 back.put("/reminders/settings", ownerOnly, h((req) => R.saveSettings(req.ctx, req.body)));
@@ -211,12 +226,14 @@ back.post("/reminders/jobs/:id/:action", office, h(async (req) => {
 back.post("/reminders/test", ownerOnly, h((req) => R.testSend(req.ctx, req.body)));
 back.post("/reminders/resync", ownerOnly, h((req) => R.resyncAll(req.ctx)));
 
+// ---- Album template PDFs: the ORIGINAL PDF is stored on disk (not squeezed into the database) and opened as-is ----
 const PDF_ROOT = fileURLToPath(new URL("../../../data/album-pdfs/", import.meta.url));
 const TEMPLATE_FOLDER = fileURLToPath(new URL("../../../../Album Templates/", import.meta.url));
 const MAX_ALBUM_PDF = 400 * 1024 * 1024;
 const safeId = (s: string) => { if (!/^[A-Za-z0-9_-]{1,80}$/.test(s)) throw notFound("Bad template id"); return s; };
 const pdfPath = (studioId: string, id: string) => path.join(PDF_ROOT, studioId.replace(/[^\w-]/g, "_"), `${safeId(id)}.pdf`);
 
+// plain handler (not h()): a long upload must not hold the studio-wide transaction lock
 back.put("/album-templates/:id/pdf", office, (rq, res, next) => { void (async () => {
   const req = rq as unknown as import("../util.js").AuthReq;
   const file = pdfPath(req.ctx.studio.id, param(req, "id"));
@@ -243,6 +260,7 @@ back.get("/album-templates/:id/pdf", allow("owner", "admin", "staff", "crew", "e
   await new Promise<void>((resolve) => res.sendFile(file, () => resolve()));
 }));
 
+/** One-click: bring the PDFs from the project's "Album Templates" folder in as real templates and drop the unused sample designs. */
 back.post("/album-templates/import-folder", office, h(async (req) => {
   const docs = req.ctx.docs;
   type Tpl = { id: string; code: string; name: string; tags: string[]; hue: number; preview?: string; pages?: string[]; pdfSize?: number; pdfName?: string; active: boolean };
@@ -256,9 +274,9 @@ back.post("/album-templates/import-folder", office, h(async (req) => {
     const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
     const id = `at_pdf_${slug}`.slice(0, 80);
     const have = existing.find((t) => t.id === id);
-    if (have) {
+    if (have) { // already imported: refresh the preview pages if the folder now has a different (e.g. complete) set
       const d = path.join(TEMPLATE_FOLDER, ".pages", slug);
-      let files2: string[] = []; try { files2 = (await fsp.readdir(d)).filter((x) => /\.jpe?g$/i.test(x)).sort(); } catch { }
+      let files2: string[] = []; try { files2 = (await fsp.readdir(d)).filter((x) => /\.jpe?g$/i.test(x)).sort(); } catch { /* none */ }
       if (files2.length && files2.length !== (have.pages?.length ?? 0)) {
         const pg = await Promise.all(files2.map(async (x) => `data:image/jpeg;base64,${(await fsp.readFile(path.join(d, x))).toString("base64")}`));
         await docs.put<Tpl>("albumTemplates", { ...have, preview: pg[0], pages: pg });
@@ -270,26 +288,28 @@ back.post("/album-templates/import-folder", office, h(async (req) => {
     await fsp.copyFile(path.join(TEMPLATE_FOLDER, f), dst);
     const dir = path.join(TEMPLATE_FOLDER, ".pages", slug);
     let pages: string[] = [];
-    try { pages = await Promise.all((await fsp.readdir(dir)).filter((x) => /\.jpe?g$/i.test(x)).sort().map(async (x) => `data:image/jpeg;base64,${(await fsp.readFile(path.join(dir, x))).toString("base64")}`)); } catch { }
+    try { pages = await Promise.all((await fsp.readdir(dir)).filter((x) => /\.jpe?g$/i.test(x)).sort().map(async (x) => `data:image/jpeg;base64,${(await fsp.readFile(path.join(dir, x))).toString("base64")}`)); } catch { /* previews optional */ }
     n += 1;
     await docs.put<Tpl>("albumTemplates", { id, code: `AT-${String(n).padStart(3, "0")}`, name, tags: ["PDF"], hue: (n * 53) % 360, preview: pages[0], pages: pages.length ? pages : undefined, pdfSize: (await fsp.stat(dst)).size, pdfName: f, active: true });
     added.push(name);
   }
+  // recover PDFs that were uploaded but whose template record never got saved (e.g. the page was reloaded mid-upload)
   const known = new Set((await docs.list<Tpl>("albumTemplates")).map((t) => t.id));
   const studioDir = path.dirname(pdfPath(req.ctx.studio.id, "x"));
   let stored: string[] = [];
-  try { stored = (await fsp.readdir(studioDir)).filter((f) => /\.pdf$/i.test(f)); } catch { }
+  try { stored = (await fsp.readdir(studioDir)).filter((f) => /\.pdf$/i.test(f)); } catch { /* none */ }
   for (const f of stored) {
     const id = f.replace(/\.pdf$/i, "");
     if (known.has(id)) continue;
     const dir = path.join(TEMPLATE_FOLDER, ".pages", id);
     let pages: string[] = [];
-    try { pages = await Promise.all((await fsp.readdir(dir)).filter((x) => /\.jpe?g$/i.test(x)).sort().map(async (x) => `data:image/jpeg;base64,${(await fsp.readFile(path.join(dir, x))).toString("base64")}`)); } catch { }
+    try { pages = await Promise.all((await fsp.readdir(dir)).filter((x) => /\.jpe?g$/i.test(x)).sort().map(async (x) => `data:image/jpeg;base64,${(await fsp.readFile(path.join(dir, x))).toString("base64")}`)); } catch { /* optional */ }
     n += 1;
     const size = (await fsp.stat(path.join(studioDir, f))).size;
     await docs.put<Tpl>("albumTemplates", { id, code: `AT-${String(n).padStart(3, "0")}`, name: `Uploaded album PDF${pages.length ? ` (${pages.length} pages)` : ""}`, tags: ["PDF"], hue: (n * 53) % 360, preview: pages[0], pages: pages.length ? pages : undefined, pdfSize: size, pdfName: f, active: true });
     added.push(id);
   }
+  // remove the generated sample designs (AT-001…030) that nothing uses
   const tasks = await docs.list<{ albumTemplateId?: string }>("tasks");
   const used = new Set(tasks.map((t) => t.albumTemplateId).filter(Boolean));
   let removed = 0;
